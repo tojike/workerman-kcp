@@ -1,0 +1,9 @@
+/vendor/
+composer.lock
+/tests/interop/interop
+/tests/interop/interop.exe
+/tests/interop/bench-linux
+*.log
+*.pid
+.DS_Store
+KCP_WORKERMAN_FEASIBILITY.md
