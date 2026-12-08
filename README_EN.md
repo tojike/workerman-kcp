@@ -1,0 +1,288 @@
+# Workerman-KCP
+
+[中文](README.md) | **English**
+
+[![PHP](https://img.shields.io/badge/PHP-%3E%3D8.1-777BB4.svg)](https://www.php.net/)
+[![Workerman](https://img.shields.io/badge/Workerman-5.x-009688.svg)](https://www.workerman.net/)
+[![kcp-go Compatible](https://img.shields.io/badge/kcp--go-v5%20Wire%20Compatible-00ADD8.svg)](https://github.com/xtaci/kcp-go)
+[![License](https://img.shields.io/badge/License-MIT-blue.svg)](MIT-LICENSE.txt)
+
+A pure-PHP, resident-memory, high-concurrency **KCP networking framework** built on **Workerman**.  
+No external Go gateway required — implements KCP ARQ, Reed-Solomon FEC, AEAD/CFB packet encryption, OOB channel, and Linux `SO_REUSEPORT` multi-worker sharding with **bit-for-bit wire compatibility** with [`xtaci/kcp-go`](https://github.com/xtaci/kcp-go) v5.
+
+---
+
+## Key Features
+
+- **Wire-Compatible with `kcp-go` v5**
+  - Complete KCP ARQ state machine (24B little-endian header, ACK, RFC 6298 RTT/RTO, fast & early retransmit, Reno congestion control, zero-window `WASK`/`WINS` probing, 32-bit sequence wraparound, dead-link detection).
+  - Full crypto compatibility: `AES-128/192/256-GCM` (AEAD), `AES-128/192/256-CFB` (16B random nonce + LE CRC32 + fixed IV), `SimpleXOR` (PBKDF2-SHA1), and `none`.
+  - Full Reed-Solomon FEC compatibility: `GF(2^8)` (`0x11d`) Vandermonde systematic matrix matching `klauspost/reedsolomon`, accelerated in pure PHP via C-level `strtr()` 256-byte LUT + native string XOR (`^`), with duplicate filtering, completed-group skipping, stale shard-set eviction, RTO-based parity skipping, and `autoTune`.
+  - Unreliable **OOB (Out-of-Band)** channel (`0xf3`) bypassing the reliable byte stream while refreshing session liveness.
+- **Native Workerman Programming Model**
+  - Zero modifications to Workerman core — `KcpWorker` cleanly extends `Workerman\Worker`.
+  - Stable, long-lived `KcpConnection` and `AsyncKcpConnection` objects (`onConnect`, `onMessage`, `onOob`, `onClose`, `onError`, `onBufferFull`, `onBufferDrain`).
+  - Reliable byte-stream mode with Workerman's `Frame` (4-byte big-endian total length) framing by default, or pluggable `ProtocolInterface` / `null` raw stream.
+- **High Concurrency & Multi-Driver Architecture**
+  - Single global min-heap deadline scheduler (`KcpScheduler` backed by `SplPriorityQueue`) with automatic idle-session suspension and heap compaction — zero per-session timer/coroutine explosion.
+  - Batched UDP socket draining (`recvBatch()`) per readable event, compatible with `Event` (`libevent`), `Select`, `Fiber`, and `Swow`.
+  - Linux `SO_REUSEPORT` multi-worker sharding with lock-free per-worker session ownership and configurable `maxSessions` flood guard.
+  - IPv4/IPv6 dual-stack wildcard listening with `IPV6_PKTINFO`/`IP_PKTINFO` local source-address & interface preservation (fails loudly under `strictLocalAddress = true` when unsupported rather than silently misrouting replies).
+
+---
+
+## Architecture
+
+```text
+UDP Socket (IPv4 / IPv6 Dual-Stack, SO_REUSEPORT, PKTINFO, recvBatch)
+  │
+  ▼
+KcpWorker (Session Map: localIp#ifIndex|remoteAddr -> KcpSession, conv reset guard)
+  │
+  ├── KcpCrypto    (AES-GCM AEAD / AES-CFB + CRC32 / SimpleXOR)
+  ├── KcpFec       (GF(2^8) Reed-Solomon encode/recover + autoTune + OOB 0xf3)
+  ├── KcpCodec     (24B LE segment codec & packet demux)
+  ├── KcpState     (KCP ARQ state machine: windows, ACK, RTO, congestion control)
+  └── KcpSession   (Stream recv buffer + Frame framing + backpressure + idle timeout)
+        │
+        ├──> KcpConnection (onConnect / onMessage / onOob / onClose / onError)
+        └──> KcpScheduler  (Global min-heap deadline scheduler + idle reaper)
+```
+
+---
+
+## Directory Structure
+
+```text
+workerman-kcp/
+├── src/
+│   └── Kcp/
+│       ├── KcpConfig.php           # Protocol, FEC, crypto, backpressure, timeout & address config
+│       ├── KcpCodec.php            # 24B LE KCP header codec & packet inspection
+│       ├── KcpSegment.php          # Typed KCP segment struct (avoids HashTable allocation)
+│       ├── KcpState.php            # KCP ARQ state machine
+│       ├── KcpCrypto.php           # AES-GCM / AES-CFB+CRC32 / SimpleXOR
+│       ├── KcpFec.php              # GF(2^8) Reed-Solomon FEC + autoTune + OOB
+│       ├── KcpScheduler.php        # Global min-heap deadline scheduler & idle reaper
+│       ├── KcpUdpSocket.php        # IPv4/IPv6, PKTINFO source preservation, batch recv
+│       ├── KcpSession.php          # Session pipeline (stream buffer, framing, backpressure)
+│       ├── KcpConnection.php       # Stable Workerman server connection
+│       ├── KcpWorker.php           # Workerman UDP/KCP server worker
+│       └── AsyncKcpConnection.php  # Workerman async KCP client connection
+├── docker/
+│   ├── Dockerfile                  # Linux PHP 8.3 (OPcache Tracing JIT) + ext-event + sockets/pcntl/posix
+│   ├── docker-compose.yml          # One-command 4-worker ext-event KCP server
+│   └── server.php                  # Env-configurable resident KCP server
+├── tests/
+│   ├── kcp_unit_test.php           # Golden vectors + ARQ + FEC + lifecycle unit tests
+│   ├── kcp_interop_test.php        # 7 live bidirectional PHP <-> kcp-go interop tests
+│   ├── kcp_bench.php               # Local throughput, RTT & idle-session memory benchmark
+│   ├── fixtures/golden_vectors.json
+│   └── interop/main.go             # Go golden-vector generator / interop / bench tool
+└── ts-kcp-bench/                   # Zero-dep TypeScript concurrent load tester & Web UI
+```
+
+---
+
+## Requirements
+
+- **PHP** `>= 8.1` (PHP 8.3+ recommended)
+- **Required extensions**: `openssl`, `sockets`, `json`
+- **Recommended for Linux production**: `ext-event` (`libevent`), `pcntl`, `posix`
+  > Note: `event.so` must be loaded **after** `sockets.so` (e.g. via `conf.d/zz-event.ini`).
+
+---
+
+## Quick Start
+
+### 1. KCP Server (Workerman + `ext-event` + 4 Workers)
+
+```php
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/vendor/autoload.php';
+
+use Workerman\Events\Event;
+use Workerman\Kcp\KcpConnection;
+use Workerman\Kcp\KcpCrypto;
+use Workerman\Kcp\KcpWorker;
+use Workerman\Protocols\Frame;
+use Workerman\Worker;
+
+// Force ext-event on Linux production
+Worker::$eventLoopClass = Event::class;
+
+// Dual-stack [::] accepts both IPv4 & IPv6 on Linux with full IPV6_PKTINFO source preservation
+$worker = new KcpWorker('udp://[::]:9000');
+$worker->count = 4;
+$worker->reusePort = true;
+$worker->eventLoop = Event::class;
+$worker->protocol = Frame::class; // Set null for raw byte stream
+
+$key = KcpCrypto::pbkdf2Key('demo-pass', 'demo-salt', 1024, 32);
+$worker->kcp
+    ->setMtu(1400)
+    ->setNoDelay(true, 20, 2, true)
+    ->setWindowSize(256, 256)
+    ->setAckNoDelay(true)
+    ->setFec(4, 2)
+    ->setCrypto(KcpCrypto::MODE_AES_GCM, $key)
+    ->setIdleTimeout(30.0)
+    ->setMaxSessions(10000);
+
+$worker->onConnect = static function (KcpConnection $conn): void {
+    echo "Connected: conv={$conn->getConv()} remote={$conn->getRemoteAddress()}\n";
+};
+
+$worker->onMessage = static function (KcpConnection $conn, string $data): void {
+    $conn->send($data);
+};
+
+$worker->onOob = static function (KcpConnection $conn, string $payload): void {
+    $conn->sendOob('oob-echo:' . $payload);
+};
+
+$worker->onClose = static function (KcpConnection $conn): void {
+    echo "Closed: conv={$conn->getConv()}\n";
+};
+
+Worker::runAll();
+```
+
+### 2. Async PHP Client (`AsyncKcpConnection`)
+
+```php
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/vendor/autoload.php';
+
+use Workerman\Kcp\AsyncKcpConnection;
+use Workerman\Kcp\KcpConfig;
+use Workerman\Kcp\KcpConnection;
+use Workerman\Kcp\KcpCrypto;
+use Workerman\Worker;
+
+$worker = new Worker();
+$worker->onWorkerStart = static function (): void {
+    $cfg = (new KcpConfig())
+        ->setNoDelay(true, 20, 2, true)
+        ->setFec(4, 2)
+        ->setCrypto(KcpCrypto::MODE_AES_GCM, KcpCrypto::pbkdf2Key('demo-pass', 'demo-salt', 1024, 32));
+
+    $client = new AsyncKcpConnection('udp://127.0.0.1:9000', $cfg);
+    $client->onConnect = static function (AsyncKcpConnection $conn): void {
+        $conn->send('hello workerman kcp');
+        $conn->sendOob('fast-oob-ping');
+    };
+    $client->onMessage = static function (KcpConnection $conn, string $data): void {
+        echo "Recv: {$data}\n";
+    };
+    $client->onOob = static function (KcpConnection $conn, string $data): void {
+        echo "OOB: {$data}\n";
+    };
+    $client->connect();
+};
+
+Worker::runAll();
+```
+
+### 3. Interop with `kcp-go`
+
+```go
+key := pbkdf2.Key([]byte("demo-pass"), []byte("demo-salt"), 1024, 32, sha1.New)
+block, _ := kcp.NewAESGCMCrypt(key)
+
+sess, err := kcp.DialWithOptions("127.0.0.1:9000", block, 4, 2)
+sess.SetStreamMode(true)
+sess.SetNoDelay(1, 20, 2, 1)
+sess.SetWindowSize(256, 256)
+// Prefix messages with 4-byte big-endian total length when PHP uses Frame::class,
+// or write raw bytes directly when PHP sets $worker->protocol = null.
+```
+
+---
+
+## Docker Deployment (Linux + `ext-event`)
+
+Default stack: **`AES-256-GCM + FEC(4,2) + Frame + 4 Workers`** (`Workerman\Events\Event`, refuses to fall back to `Select`):
+
+```bash
+cd docker
+docker compose up -d --build kcp-server
+docker logs -f workerman-kcp-event
+```
+
+| Env Variable | Default | Description |
+| --- | --- | --- |
+| `LISTEN` | `udp://[::]:9000` | Listen address (`[::]` dual-stack enables `IPV6_PKTINFO` for both IPv4 & IPv6 on Linux) |
+| `WORKERS` | `4` | Number of worker processes |
+| `REUSE_PORT` | `1` | Enable `SO_REUSEPORT` kernel 5-tuple sharding |
+| `CRYPTO` | `aes-gcm` | `none` / `aes-gcm` / `aes-cfb` / `xor` |
+| `CRYPTO_PASS` / `CRYPTO_SALT` | `demo-pass` / `demo-salt` | PBKDF2-SHA1 key derivation inputs (`xor` uses `CRYPTO_PASS` directly) |
+| `CRYPTO_KEY_LEN` | `32` | Key length in bytes (`16` / `24` / `32` for AES-128/192/256) |
+| `FEC_DS` / `FEC_PS` | `4` / `2` | Reed-Solomon data / parity shards (`0` / `0` disables FEC) |
+| `MTU` | `1400` | Outer UDP payload MTU (crypto + FEC headers subtracted automatically) |
+| `NODELAY` / `INTERVAL` / `RESEND` / `NC` | `1` / `20` / `2` / `1` | KCP `NoDelay` parameters |
+| `SND_WND` / `RCV_WND` | `256` / `256` | Send / receive window sizes (segments) |
+| `IDLE_TIMEOUT` | `30` | Idle session timeout in seconds (`0` disables reaping) |
+| `FRAMED` | `1` | `1` = Workerman `Frame`, `0` = raw byte stream |
+| `ECHO_MODE` | `pid-echo` | `echo` / `pid-echo` (stamps handling worker PID for sharding checks) / `sink` |
+
+---
+
+## Benchmarks
+
+Environment: **Intel Core Ultra 5 245K** · Linux Docker internal bridge (zero NAT) · PHP 8.3.37 (**OPcache + Tracing JIT enabled**) + `ext-event` + `SO_REUSEPORT` + `IPV6_PKTINFO` · **`AES-256-GCM + FEC(4,2) + Frame`** · **`err = 0`** across all runs:
+
+| Workload (Closed-loop `pingpong`) | Workerman PHP (4 Workers) | Workerman PHP (8 Workers) |
+| --- | --- | --- |
+| **256B QPS** | `107,078 QPS` (`52.28 MB/s` bi-dir) | **`149,252 QPS`** (`72.88 MB/s` bi-dir) |
+| **256B RTT (P50 / P99)** | `0.70 / 1.84 ms` | `0.66 / 3.52 ms` |
+| **2048B QPS / Bi-dir Throughput** | `46,441 QPS` / `181.41 MB/s` | **`74,874 QPS`** / **`292.48 MB/s`** |
+| **2048B RTT (P50 / P99)** | `1.19 / 31.11 ms` | **`1.07 / 3.72 ms`** |
+| **4096B QPS / Bi-dir Throughput** | `26,465 QPS` / `206.76 MB/s` | **`40,974 QPS`** / **`320.11 MB/s`** |
+| **4096B RTT (P50 / P99)** | `1.37 / 32.21 ms` | `1.59 / 31.72 ms` |
+| **Memory** | ~`4 MB / worker` (**`4.16 KB` / idle session**) | ~`4 MB / worker` (32 MB total) |
+
+---
+
+## Testing & Load Generation
+
+```bash
+# 1. Unit tests & kcp-go golden vectors
+php tests/kcp_unit_test.php
+
+# 2. Live bidirectional PHP <-> kcp-go interop tests (7 scenarios)
+cd tests/interop && go build -o interop . && cd ../..
+php tests/kcp_interop_test.php
+
+# 3. Local throughput & idle-session memory benchmark
+php tests/kcp_bench.php
+
+# 4. TypeScript concurrent load tester & real-time Web UI (http://127.0.0.1:3000)
+cd ts-kcp-bench && npm install && npm run ui
+```
+
+See [ts-kcp-bench/README_EN.md](ts-kcp-bench/README_EN.md) for live concurrency sliders, stepped load tests, and Markdown/HTML/JSON report export.
+
+---
+
+## Production & Distributed Deployment Notes
+
+1. **Keep `onMessage` non-blocking**: Under `ext-event`, synchronous DB/HTTP calls stall KCP ACKs and retransmits for all sessions on that worker. Offload writes to async queues/Task workers or switch to the `Swow` event loop when blocking I/O is unavoidable.
+2. **Horizontal Scaling**: Because KCP is stateful at the transport layer, pin each session to one node/worker:
+   - **Dispatch-then-direct (recommended)**: Auth/matchmaking over HTTPS returns a specific KCP node `IP:Port + Token`; clients connect directly over UDP with zero L4 proxy overhead.
+   - **L4 UDP Load Balancer**: Use LVS or cloud NLB with UDP 5-tuple consistent hashing.
+   - **Gateway/Logic Split**: Run stateless business logic behind KCP gateway nodes with a Redis `uid -> {node, worker, conn_id}` routing table and Redis Pub/Sub or NATS.
+3. **Never replicate KCP state across nodes**: Treat node restart or mobile NAT rebind as a disconnect; rely on app-level heartbeats + client reconnect + token-based business session recovery.
+4. **Hardening**: Use `AES-256-GCM` on public networks, configure `setMaxSessions()`, and tune Linux UDP buffers (`net.core.rmem_max=26214400`, `net.core.wmem_max=26214400`).
+
+---
+
+## License
+
+MIT License — see [MIT-LICENSE.txt](MIT-LICENSE.txt). Built on [Workerman](https://github.com/walkor/workerman) and wire-aligned with [kcp-go](https://github.com/xtaci/kcp-go).

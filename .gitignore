@@ -1,8 +1,12 @@
 /vendor/
 composer.lock
+/.idea/
+/.vscode/
 /tests/interop/interop
 /tests/interop/interop.exe
 /tests/interop/bench-linux
+/ts-kcp-bench/node_modules/
+/ts-kcp-bench/reports/
 *.log
 *.pid
 .DS_Store

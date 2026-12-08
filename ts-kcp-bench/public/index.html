@@ -1,0 +1,622 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Workerman KCP 并发压测控制台 &amp; 报告生成</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --panel: #161d26;
+      --border: #253040;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #3b82f6;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --cyan: #06b6d4;
+      --purple: #a855f7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 18px;
+      background: var(--bg); color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    .wrap { max-width: 1280px; margin: 0 auto; display: grid; gap: 14px; }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      flex-wrap: wrap; gap: 12px;
+    }
+    h1 { margin: 0; font-size: 18px; font-weight: 600; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: 12px; padding: 4px 10px; border-radius: 999px;
+      background: #1f2937; color: var(--muted); border: 1px solid var(--border);
+    }
+    .badge.on { color: #86efac; border-color: #166534; background: #052e16; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+    .grid-top { display: grid; grid-template-columns: 360px 1fr; gap: 14px; }
+    @media (max-width: 920px) { .grid-top { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 10px; padding: 14px;
+    }
+    .card h2 {
+      margin: 0 0 10px; font-size: 12px; color: var(--muted);
+      text-transform: uppercase; letter-spacing: 0.6px;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .field { margin-bottom: 10px; }
+    .field label {
+      display: flex; justify-content: space-between; font-size: 12px;
+      color: var(--muted); margin-bottom: 4px;
+    }
+    .field label b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+    input[type="text"], input[type="number"], select {
+      width: 100%; background: #0d1117; color: var(--text);
+      border: 1px solid var(--border); border-radius: 6px;
+      padding: 6px 8px; font-size: 13px;
+    }
+    input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+    .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+    button {
+      border: 0; border-radius: 7px; padding: 8px 12px;
+      font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-start { flex: 1; background: var(--accent); color: #fff; }
+    .btn-stop { flex: 1; background: #374151; color: #f9fafb; }
+    .btn-stop.active { background: var(--red); }
+    .btn-step { width: 100%; background: #1e293b; color: #93c5fd; border: 1px solid #334155; }
+    .btn-step:hover:not(:disabled) { background: #26354d; }
+    .btn-sm { background: #1f2937; color: var(--text); border: 1px solid var(--border); padding: 5px 10px; }
+    .btn-sm:hover:not(:disabled) { background: #2b384c; }
+    .btn-primary-sm { background: #1d4ed8; color: #fff; border: 1px solid #2563eb; padding: 5px 10px; }
+    .kpis {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 12px;
+    }
+    @media (max-width: 700px) { .kpis { grid-template-columns: repeat(2, 1fr); } }
+    .kpi {
+      background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 10px;
+    }
+    .kpi .k { font-size: 11px; color: var(--muted); }
+    .kpi .v { font-size: 19px; font-weight: 700; margin-top: 3px; font-variant-numeric: tabular-nums; }
+    .kpi .sub { font-size: 11px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+    canvas {
+      width: 100%; height: 165px; display: block;
+      background: #0b1016; border: 1px solid var(--border); border-radius: 8px;
+    }
+    .charts { display: grid; gap: 10px; }
+    .legend { display: flex; gap: 14px; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+    .legend span { display: inline-flex; align-items: center; gap: 5px; }
+    .sw { width: 10px; height: 3px; border-radius: 2px; display: inline-block; }
+    .pids { display: grid; gap: 6px; margin-top: 6px; }
+    .pid-row { display: grid; grid-template-columns: 95px 1fr 75px; align-items: center; gap: 8px; font-size: 12px; }
+    .bar-bg { height: 10px; background: #0d1117; border-radius: 999px; overflow: hidden; border: 1px solid var(--border); }
+    .bar-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--cyan)); transition: width 0.25s; }
+    .hint { font-size: 11px; color: var(--muted); margin-top: 6px; line-height: 1.5; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+    th, td { padding: 7px 8px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
+    th:first-child, td:first-child, th:nth-child(2), td:nth-child(2), th:last-child, td:last-child { text-align: left; }
+    th { color: var(--muted); font-weight: 600; background: #0d1117; }
+    .toast { font-size: 12px; color: #86efac; margin-left: 8px; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Workerman KCP (Linux ext-event) 实时并发压测控制台</h1>
+    <div id="statusBadge" class="badge"><span class="dot"></span><span id="statusText">已停止</span></div>
+  </header>
+
+  <div class="grid-top">
+    <section class="card">
+      <h2>压测与协议参数</h2>
+
+      <div class="row2">
+        <div class="field">
+          <label>目标地址 (UDP)</label>
+          <input id="target" type="text" value="127.0.0.1:9000" />
+        </div>
+        <div class="field">
+          <label>定时压测时长 (秒, 0=手动)</label>
+          <input id="duration" type="number" min="0" max="3600" value="10" />
+        </div>
+      </div>
+
+      <div class="row2">
+        <div class="field">
+          <label>发包模式</label>
+          <select id="mode">
+            <option value="rate" selected>rate (定频帧同步)</option>
+            <option value="pingpong">pingpong (闭环 RTT)</option>
+            <option value="burst">burst (突发脉冲)</option>
+            <option value="idle">idle (保活心跳)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>加密模式</label>
+          <select id="crypto">
+            <option value="aes-gcm" selected>AES-256-GCM</option>
+            <option value="aes-cfb">AES-256-CFB</option>
+            <option value="xor">SimpleXOR</option>
+            <option value="none">None (明文)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="row2">
+        <div class="field">
+          <label>FEC (数据:校验)</label>
+          <input id="fec" type="text" value="4:2" />
+        </div>
+        <div class="field">
+          <label>业务帧封装</label>
+          <select id="framed">
+            <option value="1" selected>Frame (4B 长度前缀)</option>
+            <option value="0">Raw (裸字节流)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>并发连接数 (clients) <b id="vClients">30</b></label>
+        <input id="clients" type="range" min="1" max="300" step="1" value="30" />
+      </div>
+
+      <div class="field">
+        <label>每连接发包频率 (Hz / pkt/s) <b id="vRate">30</b></label>
+        <input id="rate" type="range" min="1" max="120" step="1" value="30" />
+      </div>
+
+      <div class="field">
+        <label>单包负载大小 (Bytes) <b id="vSize">256</b></label>
+        <input id="size" type="range" min="32" max="8192" step="32" value="256" />
+      </div>
+
+      <div class="field">
+        <label>OOB 混发比例 (%) <b id="vOob">10%</b></label>
+        <input id="oobRatio" type="range" min="0" max="50" step="5" value="10" />
+      </div>
+
+      <div class="actions">
+        <button id="btnStart" class="btn-start">开始单轮压测</button>
+        <button id="btnStop" class="btn-stop">停止并记入报告</button>
+      </div>
+      <div class="actions">
+        <button id="btnStep" class="btn-step">一键阶梯压测 (20 → 50 → 100 → 150 并发，各 8s)</button>
+      </div>
+      <div class="hint">
+        每次定时结束或点击“停止”会自动将本轮结果写入下方对比表；运行中拖动滑块会实时调整负载。
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="kpis">
+        <div class="kpi">
+          <div class="k">实时 QPS</div>
+          <div class="v" id="kQps">0</div>
+          <div class="sub" id="kClients">连接 0 / 0</div>
+        </div>
+        <div class="kpi">
+          <div class="k">吞吐 (TX / RX)</div>
+          <div class="v" id="kMbps">0.00 MB/s</div>
+          <div class="sub" id="kPackets">收/发 0 / 0</div>
+        </div>
+        <div class="kpi">
+          <div class="k">RTT P50 / P99</div>
+          <div class="v" id="kRtt">0 / 0 ms</div>
+          <div class="sub" id="kRttExtra">P95 0ms · Max 0ms</div>
+        </div>
+        <div class="kpi">
+          <div class="k">OOB / Inflight / Err</div>
+          <div class="v" id="kOob">0</div>
+          <div class="sub" id="kErr">inflight 0 · err 0</div>
+        </div>
+      </div>
+
+      <div class="charts">
+        <div>
+          <div class="legend">
+            <span><i class="sw" style="background:#3b82f6"></i>QPS</span>
+            <span><i class="sw" style="background:#22c55e"></i>RX MB/s (×100)</span>
+          </div>
+          <canvas id="chartQps" width="820" height="165"></canvas>
+        </div>
+        <div>
+          <div class="legend">
+            <span><i class="sw" style="background:#06b6d4"></i>RTT P50 (ms)</span>
+            <span><i class="sw" style="background:#f59e0b"></i>RTT P95 (ms)</span>
+            <span><i class="sw" style="background:#ef4444"></i>RTT P99 (ms)</span>
+          </div>
+          <canvas id="chartRtt" width="820" height="165"></canvas>
+        </div>
+      </div>
+
+      <h2 style="margin-top:12px">Linux SO_REUSEPORT 多 Worker PID 命中分布</h2>
+      <div id="pids" class="pids"><span class="hint">等待回包数据...</span></div>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>
+      <span>压测报告记录（多轮对比）<span id="toast" class="toast"></span></span>
+      <span style="display:flex;gap:6px;flex-wrap:wrap">
+        <button id="btnExportMd" class="btn-primary-sm" disabled>导出 Markdown (.md)</button>
+        <button id="btnExportHtml" class="btn-sm" disabled>导出带图 HTML 报告</button>
+        <button id="btnExportJson" class="btn-sm" disabled>导出 JSON</button>
+        <button id="btnSaveDisk" class="btn-sm" disabled>保存到本地 reports/</button>
+        <button id="btnClearReports" class="btn-sm" disabled>清空记录</button>
+      </span>
+    </h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>模式 / 协议</th>
+            <th>并发</th>
+            <th>Hz</th>
+            <th>包长</th>
+            <th>时长</th>
+            <th>均 / 峰 QPS</th>
+            <th>TX / RX (MB/s)</th>
+            <th>RTT P50 / P95 / P99 / Max</th>
+            <th>收 / 发 (未回包)</th>
+            <th>OOB</th>
+            <th>Worker PIDs</th>
+          </tr>
+        </thead>
+        <tbody id="reportBody">
+          <tr><td colspan="12" style="text-align:center;color:var(--muted);padding:16px">完成一轮压测或运行“一键阶梯压测”后将自动生成报告记录</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<script>
+const MAX_POINTS = 120;
+const history = { qps: [], mbps: [], p50: [], p95: [], p99: [] };
+let reports = [];
+let isRunning = false;
+let stepQueue = [];
+let stepRunning = false;
+
+const el = (id) => document.getElementById(id);
+
+function showToast(msg) {
+  el('toast').textContent = msg;
+  setTimeout(() => { if (el('toast').textContent === msg) el('toast').textContent = ''; }, 4000);
+}
+
+function readConfig() {
+  const [ds, ps] = el('fec').value.split(':').map((x) => Number(x.trim() || 0));
+  return {
+    target: el('target').value.trim(),
+    mode: el('mode').value,
+    crypto: el('crypto').value,
+    fecDs: ds,
+    fecPs: ps,
+    framed: el('framed').value === '1',
+    clients: Number(el('clients').value),
+    rate: Number(el('rate').value),
+    size: Number(el('size').value),
+    oobRatio: Number(el('oobRatio').value) / 100,
+    durationSec: Math.max(0, Number(el('duration').value || 0)),
+  };
+}
+
+function syncLabels() {
+  el('vClients').textContent = el('clients').value;
+  el('vRate').textContent = el('rate').value;
+  el('vSize').textContent = el('size').value;
+  el('vOob').textContent = el('oobRatio').value + '%';
+}
+
+let updateTimer = null;
+function pushLiveUpdate() {
+  syncLabels();
+  if (!isRunning || stepRunning) return;
+  clearTimeout(updateTimer);
+  updateTimer = setTimeout(() => {
+    const c = readConfig();
+    fetch('/api/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clients: c.clients, rate: c.rate, size: c.size, mode: c.mode, oobRatio: c.oobRatio }),
+    });
+  }, 60);
+}
+
+['clients', 'rate', 'size', 'oobRatio', 'mode'].forEach((id) => {
+  el(id).addEventListener('input', pushLiveUpdate);
+});
+
+async function startRun(cfg) {
+  Object.values(history).forEach((arr) => (arr.length = 0));
+  const res = await fetch('/api/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(cfg),
+  });
+  const data = await res.json();
+  if (!data.ok) alert('启动失败: ' + data.error);
+}
+
+el('btnStart').addEventListener('click', () => {
+  stepRunning = false;
+  stepQueue = [];
+  startRun(readConfig());
+});
+
+el('btnStop').addEventListener('click', () => {
+  stepRunning = false;
+  stepQueue = [];
+  fetch('/api/stop', { method: 'POST' });
+});
+
+el('btnStep').addEventListener('click', () => {
+  if (isRunning) return;
+  const base = readConfig();
+  stepQueue = [20, 50, 100, 150].map((clients) => ({ ...base, clients, durationSec: 8 }));
+  stepRunning = true;
+  runNextStep();
+});
+
+function runNextStep() {
+  if (!stepRunning || stepQueue.length === 0) {
+    if (stepRunning) {
+      stepRunning = false;
+      showToast('阶梯压测全部完成，可直接导出报告');
+    }
+    return;
+  }
+  const next = stepQueue.shift();
+  el('clients').value = String(next.clients);
+  el('duration').value = String(next.durationSec);
+  syncLabels();
+  showToast(`阶梯压测进行中：${next.clients} 并发（剩余 ${stepQueue.length} 阶）`);
+  startRun(next);
+}
+
+function drawChart(canvasId, seriesList, unit) {
+  const canvas = el(canvasId);
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width, h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  let maxVal = 1;
+  for (const s of seriesList) {
+    for (const v of s.data) if (v > maxVal) maxVal = v;
+  }
+  maxVal *= 1.15;
+
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 1;
+  ctx.fillStyle = '#64748b';
+  ctx.font = '11px monospace';
+  for (let i = 0; i <= 3; i++) {
+    const y = 14 + ((h - 24) * i) / 3;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(w, y);
+    ctx.stroke();
+    const label = (maxVal * (1 - i / 3)).toFixed(maxVal >= 100 ? 0 : 1) + unit;
+    ctx.fillText(label, 6, y - 3);
+  }
+
+  for (const s of seriesList) {
+    const arr = s.data;
+    if (arr.length < 2) continue;
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let i = 0; i < arr.length; i++) {
+      const x = (i / (MAX_POINTS - 1)) * (w - 10) + 5;
+      const y = h - 10 - (arr[i] / maxVal) * (h - 24);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+}
+
+function renderPids(pids) {
+  const entries = Object.entries(pids).sort((a, b) => Number(a[0]) - Number(b[0]));
+  if (entries.length === 0) {
+    el('pids').innerHTML = '<span class="hint">等待回包数据...</span>';
+    return;
+  }
+  const total = entries.reduce((acc, [, v]) => acc + v, 0) || 1;
+  el('pids').innerHTML = entries.map(([pid, cnt]) => {
+    const pct = ((cnt / total) * 100).toFixed(1);
+    return `<div class="pid-row">
+      <code>PID ${pid}</code>
+      <div class="bar-bg"><div class="bar-fill" style="width:${pct}%"></div></div>
+      <span style="text-align:right;font-variant-numeric:tabular-nums">${pct}%</span>
+    </div>`;
+  }).join('');
+}
+
+function renderReports() {
+  const has = reports.length > 0;
+  ['btnExportMd', 'btnExportHtml', 'btnExportJson', 'btnSaveDisk', 'btnClearReports'].forEach((id) => {
+    el(id).disabled = !has;
+  });
+  if (!has) {
+    el('reportBody').innerHTML = '<tr><td colspan="12" style="text-align:center;color:var(--muted);padding:16px">完成一轮压测或运行“一键阶梯压测”后将自动生成报告记录</td></tr>';
+    return;
+  }
+  el('reportBody').innerHTML = reports.map((r, i) => {
+    const c = r.config, s = r.summary;
+    const fec = c.fecDs > 0 ? `${c.fecDs}:${c.fecPs}` : 'off';
+    const pids = Object.entries(s.workerPids).sort((a, b) => Number(a[0]) - Number(b[0])).map(([p, n]) => `${p}:${n}`).join(' ');
+    return `<tr>
+      <td>${i + 1}</td>
+      <td>${c.mode} · ${c.crypto} · FEC ${fec}</td>
+      <td>${c.clients}</td>
+      <td>${c.rate}</td>
+      <td>${c.size}B</td>
+      <td>${s.elapsedSec}s</td>
+      <td><b>${s.qps}</b> / ${r.peakQps}</td>
+      <td>${s.txMbps} / ${s.rxMbps}</td>
+      <td>${s.rttP50} / ${s.rttP95} / <b>${s.rttP99}</b> / ${s.rttMax} ms</td>
+      <td>${s.recv} / ${s.sent} (${s.inflight})</td>
+      <td>${s.oobRecv}/${s.oobSent}</td>
+      <td><code>${pids || '-'}</code></td>
+    </tr>`;
+  }).join('');
+}
+
+function buildStandaloneHtmlReport() {
+  const qpsImg = el('chartQps').toDataURL('image/png');
+  const rttImg = el('chartRtt').toDataURL('image/png');
+  const rowsHtml = reports.map((r, i) => {
+    const c = r.config, s = r.summary;
+    const loss = s.sent > 0 ? (((s.sent - s.recv) / s.sent) * 100).toFixed(2) : '0.00';
+    const pids = Object.entries(s.workerPids).map(([p, n]) => `${p}:${n}`).join(', ');
+    return `<tr>
+      <td>${i + 1}</td><td>${c.mode} (${c.crypto}, FEC ${c.fecDs}:${c.fecPs})</td>
+      <td>${c.clients}</td><td>${c.rate}</td><td>${c.size}B</td><td>${s.elapsedSec}s</td>
+      <td><b>${s.qps}</b> / ${r.peakQps}</td><td>${s.txMbps} / ${s.rxMbps}</td>
+      <td>${s.rttP50} / ${s.rttP95} / <b>${s.rttP99}</b> / ${s.rttMax} ms</td>
+      <td>${s.recv}/${s.sent} (${loss}%)</td><td>${s.oobRecv}/${s.oobSent}</td><td>${s.errors}</td><td>${pids}</td>
+    </tr>`;
+  }).join('');
+  const histHtml = reports.map((r, i) => {
+    const total = r.rttHistogram.reduce((a, b) => a + b.count, 0) || 1;
+    const bars = r.rttHistogram.map((b) => {
+      const pct = ((b.count / total) * 100).toFixed(1);
+      return `<div style="display:grid;grid-template-columns:80px 1fr 90px;gap:8px;align-items:center;margin:4px 0;font-size:12px">
+        <span>${b.label}</span>
+        <div style="background:#e2e8f0;height:10px;border-radius:5px;overflow:hidden"><div style="width:${pct}%;height:100%;background:#2563eb"></div></div>
+        <span style="text-align:right">${b.count} (${pct}%)</span>
+      </div>`;
+    }).join('');
+    return `<div style="border:1px solid #cbd5e1;border-radius:8px;padding:12px;margin:10px 0">
+      <h3 style="margin:0 0 8px;font-size:14px">第 ${i + 1} 轮 RTT 分布（${r.config.clients} 并发 × ${r.config.rate}Hz × ${r.config.size}B，Avg ${r.rttAvg}ms）</h3>
+      ${bars}
+    </div>`;
+  }).join('');
+
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Workerman KCP 压测报告</title>
+  <style>
+    body{font-family:system-ui,sans-serif;max-width:1180px;margin:24px auto;padding:0 16px;color:#0f172a}
+    table{width:100%;border-collapse:collapse;font-size:12px;margin:14px 0}
+    th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:right}
+    th:nth-child(1),td:nth-child(1),th:nth-child(2),td:nth-child(2),th:last-child,td:last-child{text-align:left}
+    th{background:#f1f5f9}
+    .imgs{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px 0}
+    img{width:100%;border:1px solid #cbd5e1;border-radius:8px;background:#0b1016}
+  </style></head><body>
+  <h1>Workerman KCP (Linux ext-event) 压测报告</h1>
+  <p>生成时间：${new Date().toLocaleString()} | 共 ${reports.length} 轮压测</p>
+  <h2>汇总对比</h2>
+  <table><thead><tr><th>#</th><th>模式/协议</th><th>并发</th><th>Hz</th><th>包长</th><th>时长</th><th>均/峰 QPS</th><th>TX/RX MB/s</th><th>RTT P50/P95/P99/Max</th><th>收/发(丢包)</th><th>OOB</th><th>错误</th><th>Worker PIDs</th></tr></thead>
+  <tbody>${rowsHtml}</tbody></table>
+  <h2>最近一轮实时曲线截图</h2>
+  <div class="imgs"><img src="${qpsImg}" alt="QPS"/><img src="${rttImg}" alt="RTT"/></div>
+  <h2>各轮 RTT 分布直方图</h2>
+  ${histHtml}
+  </body></html>`;
+}
+
+function downloadBlob(filename, content, mime) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([content], { type: mime }));
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+el('btnExportMd').addEventListener('click', () => {
+  window.location.href = '/api/reports/markdown';
+});
+
+el('btnExportHtml').addEventListener('click', () => {
+  downloadBlob(`kcp-bench-report-${Date.now()}.html`, buildStandaloneHtmlReport(), 'text/html;charset=utf-8');
+});
+
+el('btnExportJson').addEventListener('click', () => {
+  downloadBlob(`kcp-bench-report-${Date.now()}.json`, JSON.stringify({ generatedAt: new Date().toISOString(), reports }, null, 2), 'application/json');
+});
+
+el('btnSaveDisk').addEventListener('click', async () => {
+  const html = buildStandaloneHtmlReport();
+  const r1 = await (await fetch('/api/reports/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ format: 'md' }) })).json();
+  const r2 = await (await fetch('/api/reports/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ format: 'html', html }) })).json();
+  const r3 = await (await fetch('/api/reports/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ format: 'json' }) })).json();
+  if (r1.ok && r2.ok && r3.ok) showToast(`已保存到 ts-kcp-bench/reports/ (.md / .html / .json)`);
+});
+
+el('btnClearReports').addEventListener('click', async () => {
+  await fetch('/api/reports', { method: 'DELETE' });
+  reports = [];
+  renderReports();
+});
+
+function onSnap(s) {
+  const wasRunning = isRunning;
+  isRunning = s.running;
+  el('statusBadge').className = 'badge' + (s.running ? ' on' : '');
+  el('statusText').textContent = s.running ? `运行中 · ${s.elapsedSec}s` : '已停止';
+  el('btnStop').className = 'btn-stop' + (s.running ? ' active' : '');
+  el('btnStep').disabled = s.running;
+
+  el('kQps').textContent = Math.round(s.qps).toLocaleString();
+  el('kClients').textContent = `连接 ${s.activeClients} / ${s.targetClients}`;
+  el('kMbps').textContent = `${s.txMbps.toFixed(2)} / ${s.rxMbps.toFixed(2)} MB/s`;
+  el('kPackets').textContent = `收/发 ${s.recv.toLocaleString()} / ${s.sent.toLocaleString()}`;
+  el('kRtt').textContent = `${s.rttP50} / ${s.rttP99} ms`;
+  el('kRttExtra').textContent = `P95 ${s.rttP95}ms · Max ${s.rttMax}ms`;
+  el('kOob').textContent = `${s.oobRecv} / ${s.oobSent}`;
+  el('kErr').textContent = `inflight ${s.inflight} · err ${s.errors}`;
+
+  if (s.running) {
+    history.qps.push(s.qps);
+    history.mbps.push(s.rxMbps * 100);
+    history.p50.push(s.rttP50);
+    history.p95.push(s.rttP95);
+    history.p99.push(s.rttP99);
+    for (const k of Object.keys(history)) {
+      if (history[k].length > MAX_POINTS) history[k].shift();
+    }
+  }
+
+  drawChart('chartQps', [
+    { data: history.qps, color: '#3b82f6' },
+    { data: history.mbps, color: '#22c55e' },
+  ], '');
+  drawChart('chartRtt', [
+    { data: history.p50, color: '#06b6d4' },
+    { data: history.p95, color: '#f59e0b' },
+    { data: history.p99, color: '#ef4444' },
+  ], 'ms');
+  renderPids(s.workerPids);
+
+  if (wasRunning && !s.running && stepRunning) {
+    setTimeout(runNextStep, 800);
+  }
+}
+
+syncLabels();
+fetch('/api/state').then((r) => r.json()).then((d) => {
+  reports = d.reports || [];
+  renderReports();
+  onSnap(d.snapshot);
+});
+
+const es = new EventSource('/api/events');
+es.onmessage = (e) => onSnap(JSON.parse(e.data));
+es.addEventListener('report', (e) => {
+  reports.push(JSON.parse(e.data));
+  renderReports();
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,66 @@
+services:
+  kcp-server:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: workerman-kcp-event
+    restart: unless-stopped
+    ports:
+      - "${KCP_PORT:-9000}:9000/udp"
+    environment:
+      LISTEN: "${LISTEN:-udp://[::]:9000}"
+      WORKERS: "${WORKERS:-4}"
+      REUSE_PORT: "${REUSE_PORT:-1}"
+      STRICT_LOCAL_ADDR: "${STRICT_LOCAL_ADDR:-1}"
+      CRYPTO: "${CRYPTO:-aes-gcm}"
+      CRYPTO_PASS: "${CRYPTO_PASS:-demo-pass}"
+      CRYPTO_SALT: "${CRYPTO_SALT:-demo-salt}"
+      CRYPTO_KEY_LEN: "${CRYPTO_KEY_LEN:-32}"
+      FEC_DS: "${FEC_DS:-4}"
+      FEC_PS: "${FEC_PS:-2}"
+      MTU: "${MTU:-1400}"
+      NODELAY: "${NODELAY:-1}"
+      INTERVAL: "${INTERVAL:-20}"
+      RESEND: "${RESEND:-2}"
+      NC: "${NC:-1}"
+      ACK_NODELAY: "${ACK_NODELAY:-1}"
+      SND_WND: "${SND_WND:-256}"
+      RCV_WND: "${RCV_WND:-256}"
+      IDLE_TIMEOUT: "${IDLE_TIMEOUT:-30}"
+      FRAMED: "${FRAMED:-1}"
+      ECHO_MODE: "${ECHO_MODE:-pid-echo}"
+      STATS_INTERVAL: "${STATS_INTERVAL:-5}"
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+
+  ts-bench:
+    image: node:24-bookworm-slim
+    profiles: ["bench"]
+    working_dir: /bench
+    volumes:
+      - ../ts-kcp-bench:/bench
+    depends_on:
+      - kcp-server
+    command:
+      - node
+      - src/cli.ts
+      - --target
+      - kcp-server:9000
+      - --clients
+      - "40"
+      - --mode
+      - rate
+      - --rate
+      - "30"
+      - --duration
+      - "10"
+      - --size
+      - "256"
+      - --crypto
+      - aes-gcm
+      - --fec
+      - "4:2"
+      - --oob-ratio
+      - "0.1"
