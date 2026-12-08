@@ -265,6 +265,69 @@ Environment: **Intel Core Ultra 5 245K** · Linux Docker internal bridge (zero N
 | **4096B RTT (P50 / P99)** | `2.87 / 6.01 ms` | **`1.92 / 5.34 ms`** |
 | **Memory** | ~`4 MB / worker` (**`4.16 KB` / idle session**) | ~`4 MB / worker` (32 MB total) |
 
+### Weak-Network Benchmarks (Symmetric Linux `tc netem`)
+
+Fixed stack: **`AES-256-GCM + Frame + 4 Workers (ext-event) + 4MB UDP Buf + NoDelay(1,20,2,1) + ackNoDelay=1 + sndWnd/rcvWnd=256`**. Workload: `ts-kcp-bench` async continuous stream (`32 clients × 30 Hz`, 15s per run, ~14,185 messages), with Linux `tc qdisc netem` applied **symmetrically** on both client and server `eth0` interfaces (actual per-direction kernel drop rates audited via `tc -s qdisc` on every run). All 24 runs completed with **`err = 0`**, **`inCsumErrors = 0`**, and zero disconnects.
+
+#### 1. 256B Small-Packet Matrix (Game Frame-Sync / State-Sync Workload)
+
+| Network Profile (Bi-dir Equiv.) | FEC (`ds:ps`) | RTT P50 / P95 / P99 (ms) | P99 Delta | Bi-dir UDP Wire | Server `retrans` | Server `fecRec` |
+| --- | --- | --- | --- | --- | --- | --- |
+| **N0 LAN Baseline**<br>`~1ms / 0%` | `0:0` | `0.63 / 1.05 / 1.44` | baseline | `0.66 MB/s` | `0` | `0` |
+| | `4:2` | `0.54 / 0.90 / 1.29` | `-10.4%` | `1.26 MB/s` | `0` | `0` |
+| | `10:3` | `0.52 / 0.86 / 1.23` | `-14.6%` | `1.02 MB/s` | `0` | `0` |
+| **N1 4G / Metro**<br>`~40ms / ~1%` | `0:0` | `40.55 / 53.74 / 93.77` | baseline | `0.66 MB/s` | `705` | `0` |
+| | `4:2` | **`38.83 / 50.91 / 59.50`** | **`-36.5%`** | `1.32 MB/s` | `529` (`-25.0%`) | `5,654` |
+| | `10:3` | `39.72 / 52.47 / 74.18` | `-20.9%` | `1.06 MB/s` | `680` (`-3.5%`) | `2,561` |
+| **N2 Cross-Region / Jitter**<br>`~100ms / ~5%` | `0:0` | `104.76 / 221.17 / 266.48` | baseline | `0.69 MB/s` | `2,235` | `0` |
+| | `4:2` | **`98.07 / 125.02 / 150.39`** | **`-43.6%`** | `1.33 MB/s` | `1,219` (`-45.5%`) | `6,433` |
+| | `10:3` | `101.12 / 162.23 / 219.37` | `-17.7%` | `1.08 MB/s` | `1,596` (`-28.6%`) | `3,225` |
+| **N3 Subway / Bursty Weak**<br>`~120ms / ~10%` | `0:0` | `141.04 / 307.12 / 424.14` | baseline | `0.73 MB/s` | `3,854` | `0` |
+| | `4:2` | **`120.28 / 166.86 / 228.99`** | **`-46.0%`** | `1.35 MB/s` | `1,878` (`-51.3%`) | `7,371` |
+| | `10:3` | `126.27 / 227.58 / 279.35` | `-34.1%` | `1.12 MB/s` | `2,475` (`-35.8%`) | `4,053` |
+| **N4 Extreme + Reorder**<br>`~160ms / ~19% + reorder` | `0:0` | `309.18 / 597.67 / 757.08` | baseline | `0.79 MB/s` | `7,047` | `0` |
+| | `4:2` | **`169.71 / 310.48 / 386.86`** | **`-48.9%`** | `1.37 MB/s` | `2,902` (`-58.8%`) | `8,371` |
+| | `10:3` | `186.73 / 346.15 / 444.56` | `-41.3%` | `1.19 MB/s` | `4,235` (`-39.9%`) | `4,942` |
+
+#### 2. 2048B Large-Packet Comparison (Multi-MTU Segmented Messages)
+
+| Network Profile (Bi-dir Equiv.) | FEC (`ds:ps`) | RTT P50 / P95 / P99 (ms) | P99 Delta | Bi-dir UDP Wire | Server `retrans` | Server `fecRec` |
+| --- | --- | --- | --- | --- | --- | --- |
+| **N0 LAN Baseline**<br>`~1ms / 0%` | `0:0` | `0.65 / 1.02 / 1.43` | baseline | `4.08 MB/s` | `0` | `0` |
+| | `4:2` | `0.81 / 1.27 / 1.73` | `+21.0%` | `9.18 MB/s` | `0` | `0` |
+| | `10:3` | `0.84 / 1.32 / 1.96` | `+37.1%` | `7.16 MB/s` | `0` | `0` |
+| **N2 Cross-Region / Jitter**<br>`~100ms / ~5%` | `0:0` | `118.84 / 233.93 / 283.99` | baseline | `4.82 MB/s` | `8,372` | `0` |
+| | `4:2` | **`106.58 / 127.43 / 142.05`** | **`-50.0%`** | `9.93 MB/s` | `4,791` (`-42.8%`) | `17,066` |
+| | `10:3` | `110.58 / 145.74 / 176.08` | `-38.0%` | `8.11 MB/s` | `5,697` (`-32.0%`) | `8,707` |
+| **N3 Subway / Bursty Weak**<br>`~120ms / ~10%` | `0:0` | `179.78 / 353.07 / 454.47` | baseline | `5.26 MB/s` | `12,767` | `0` |
+| | `4:2` | `131.89 / 178.57 / 266.14` | `-41.4%` | `10.08 MB/s` | `6,627` (`-48.1%`) | `19,386` |
+| | `10:3` | **`139.08 / 198.68 / 258.83`** | **`-43.0%`** | **`8.41 MB/s`** | `7,835` (`-38.6%`) | `10,868` |
+
+<details>
+<summary>Reproducible <code>tc netem</code> commands (applied symmetrically on both client &amp; server via <code>del + add</code>; bursty loss uses Gilbert-Elliott <code>gemodel</code>)</summary>
+
+```bash
+# N1 (~40ms RTT / ~1% bi-dir loss; kernel-verified 0.46%–0.57% per dir)
+tc qdisc add dev eth0 root netem limit 10000 delay 20ms 5ms distribution normal loss 0.5%
+
+# N2 (~100ms RTT / ~5% bi-dir loss; kernel-verified 2.23%–2.60% per dir)
+tc qdisc add dev eth0 root netem limit 10000 delay 50ms 10ms distribution normal loss 2.5%
+
+# N3 (~120ms RTT / ~10% bi-dir bursty loss, 25% burst correlation; kernel-verified 4.82%–5.16% per dir)
+tc qdisc add dev eth0 root netem limit 10000 delay 60ms 15ms distribution normal loss gemodel 3.95% 75%
+
+# N4 (~160ms RTT / ~19% bi-dir bursty loss + reorder; kernel-verified 9.88%–10.27% per dir)
+tc qdisc add dev eth0 root netem limit 10000 delay 80ms 20ms distribution normal loss gemodel 8.33% 75% reorder 5% 50%
+```
+
+</details>
+
+> **Key Takeaways**:
+> 1. **Eliminating HoL Stalls Under Extreme Loss**: Under `N4` (~19% bi-dir bursty loss + reorder), `FEC(0,0)` stalls to `309.18 ms` P50 (~2× physical RTT) and `757.08 ms` P99. `FEC(4,2)` restores P50 to **`169.71 ms`** (near the 160ms physical floor), cuts P99 by **48.9%** (`386.86 ms`), and reduces server ARQ retransmissions by **58.8%**.
+> 2. **Hedged Jitter-Shaving**: Even at ~1% loss (`N1`), `fecRec` reaches `5,654` — whenever a parity shard beats a jitter-delayed data shard, Reed-Solomon reconstructs it immediately, cutting P99 by **36.5%** and pushing P50 slightly below raw network median (`38.83 ms` vs `40.55 ms`).
+> 3. **Real Wire Overhead & Large-Packet Sweet Spot**: Because short `ackNoDelay` ACKs (and 2048B MTU + tail segments) share FEC stripes and parity shards pad to the stripe's max packet length, actual UDP wire amplification is ~**`1.9×–2.2×` (`4:2`)** and ~**`1.5×–1.8×` (`10:3`)**. On `2048B` under bursty `N3` loss, `FEC(10,3)` spreads bursts across a wider 10-shard window, matching `FEC(4,2)` on P99 (`258.83 ms` vs `266.14 ms`) while saving **~17%** UDP bandwidth.
+> 4. **Recommended Defaults**: Use `FEC(0,0)` on LAN/private links, **`FEC(4,2)`** for public real-time/frame-sync traffic, and **`FEC(10,3)`** for bandwidth-sensitive or 2KB+ payload workloads.
+
 ---
 
 ## Testing & Load Generation
