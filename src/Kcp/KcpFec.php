@@ -76,6 +76,8 @@ final class KcpFec
     // Decoder state
     /** @var array<int, true|array<int, array{seqid:int,flag:int,data:string}>> shardId => true (completed) or [seqid => pkt] */
     private array $shardSet = [];
+    /** @var array<int, array<int, true>> shardId => [missingDataSeqId => true] for tracking late original arrivals after FEC recovery */
+    private array $recoveredPending = [];
     private int $newestShardId = 0;
     private bool $shouldTune = false;
 
@@ -90,6 +92,7 @@ final class KcpFec
 
     // Stats
     public int $recoveredCount = 0;
+    public int $recoveredLateCount = 0;
     public int $parityReceived = 0;
     public int $fecErrors = 0;
 
@@ -234,6 +237,7 @@ final class KcpFec
                 if ($autoDs !== $this->dataShards || $autoPs !== $this->parityShards) {
                     $this->configureCodec($autoDs, $autoPs);
                     $this->shardSet = [];
+                    $this->recoveredPending = [];
                     $this->newestShardId = intdiv($seqid, $this->shardSize);
                 }
                 $this->shouldTune = false;
@@ -248,6 +252,13 @@ final class KcpFec
             // Group already completed (all data received or already reconstructed); ignore trailing parity/dups
             if ($flag === self::TYPE_PARITY) {
                 $this->parityReceived++;
+            } elseif (isset($this->recoveredPending[$shardId][$seqid])) {
+                // Original data shard arrived late after FEC had already reconstructed it (jitter/reorder hedging, not packet loss)
+                unset($this->recoveredPending[$shardId][$seqid]);
+                if ($this->recoveredPending[$shardId] === []) {
+                    unset($this->recoveredPending[$shardId]);
+                }
+                $this->recoveredLateCount++;
             }
             return [];
         }
@@ -327,6 +338,15 @@ final class KcpFec
                 $sz = unpack('v', $rawShard)[1];
                 if ($sz >= 2 && $sz <= strlen($rawShard)) {
                     $recoveredPayloads[] = substr($rawShard, 2, $sz - 2);
+                }
+            }
+        }
+
+        if ($recoveredPayloads !== []) {
+            $baseSeq = $shardId * $this->shardSize;
+            for ($d = 0; $d < $this->dataShards; $d++) {
+                if (!$present[$d]) {
+                    $this->recoveredPending[$shardId][KcpState::u32($baseSeq + $d)] = true;
                 }
             }
         }
@@ -448,7 +468,7 @@ final class KcpFec
         $newestScaled = KcpState::u32($this->newestShardId * $this->shardSize);
         foreach ($this->shardSet as $shardId => $_) {
             if (KcpState::timeDiff($newestScaled, KcpState::u32($shardId * $this->shardSize)) > $threshold) {
-                unset($this->shardSet[$shardId]);
+                unset($this->shardSet[$shardId], $this->recoveredPending[$shardId]);
             }
         }
     }

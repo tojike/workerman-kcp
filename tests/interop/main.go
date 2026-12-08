@@ -458,7 +458,7 @@ func runBench(addr, cryptoMode, keyHex, pass, salt string, keyLen, ds, ps int, f
 		size = 20
 	}
 
-	var totalSent, totalRecv, totalErr atomic.Int64
+	var totalSent, totalRecv, totalErr, totalSeqErr, totalPayloadErr atomic.Int64
 	var mu sync.Mutex
 	var allRtts []float64
 	workerPids := make(map[uint32]int64)
@@ -506,8 +506,84 @@ func runBench(addr, cryptoMode, keyHex, pass, salt string, keyLen, ds, ps int, f
 			localRtts := make([]float64, 0, 2048)
 			localPids := make(map[uint32]int64)
 			var seq uint32
-
 			var ticker *time.Ticker
+
+			if benchMode == "async-rate" && rateHz > 0 {
+				var rwg sync.WaitGroup
+				rwg.Add(1)
+				go func() {
+					defer rwg.Done()
+					var expectedSeq uint32 = 1
+					for {
+						if _, err := io.ReadFull(sess, recvBuf); err != nil {
+							select {
+							case <-stopCh:
+								return
+							default:
+							}
+							fmt.Printf("[kcp-go cid=%d read err] %v\n", cid, err)
+							totalErr.Add(1)
+							return
+						}
+						rseq := binary.BigEndian.Uint32(recvBuf[bodyOff+4 : bodyOff+8])
+						if rseq != expectedSeq {
+							totalSeqErr.Add(1)
+						}
+						expectedSeq = rseq + 1
+						if string(recvBuf[bodyOff:bodyOff+4]) != "KCPB" {
+							totalPayloadErr.Add(1)
+						} else if size > 20 {
+							tag := byte((rseq ^ uint32(cid) ^ 0x5a) & 0xff)
+							if recvBuf[bodyOff+20] != tag || recvBuf[wireLen-1] != tag {
+								totalPayloadErr.Add(1)
+							}
+						}
+						sentMs := math.Float64frombits(binary.BigEndian.Uint64(recvBuf[bodyOff+8 : bodyOff+16]))
+						nowMs := float64(time.Now().UnixNano()) / 1e6
+						rttMs := nowMs - sentMs
+						if rttMs < 0 {
+							rttMs = 0
+						}
+						totalRecv.Add(1)
+						if len(localRtts) < 50000 {
+							localRtts = append(localRtts, rttMs)
+						}
+						pid := binary.BigEndian.Uint32(recvBuf[bodyOff+16 : bodyOff+20])
+						if pid > 0 {
+							localPids[pid]++
+						}
+					}
+				}()
+
+				asyncTicker := time.NewTicker(time.Second / time.Duration(rateHz))
+				defer asyncTicker.Stop()
+				for {
+					select {
+					case <-stopCh:
+						_ = sess.SetReadDeadline(time.Now())
+						rwg.Wait()
+						goto done
+					case <-asyncTicker.C:
+						seq++
+						nowMs := float64(time.Now().UnixNano()) / 1e6
+						binary.BigEndian.PutUint32(sendBuf[bodyOff+4:bodyOff+8], seq)
+						binary.BigEndian.PutUint64(sendBuf[bodyOff+8:bodyOff+16], math.Float64bits(nowMs))
+						binary.BigEndian.PutUint32(sendBuf[bodyOff+16:bodyOff+20], 0)
+						if size > 20 {
+							tag := byte((seq ^ uint32(cid) ^ 0x5a) & 0xff)
+							sendBuf[bodyOff+20] = tag
+							sendBuf[wireLen-1] = tag
+						}
+						if _, err := sess.Write(sendBuf); err != nil {
+							fmt.Printf("[kcp-go cid=%d write err] %v\n", cid, err)
+							totalErr.Add(1)
+							continue
+						}
+						totalSent.Add(1)
+					}
+				}
+			}
+
 			if benchMode == "rate" && rateHz > 0 {
 				ticker = time.NewTicker(time.Second / time.Duration(rateHz))
 				defer ticker.Stop()
@@ -593,8 +669,9 @@ func runBench(addr, cryptoMode, keyHex, pass, salt string, keyLen, ds, ps int, f
 	qps := float64(recv) / elapsed
 	payloadMBs := float64(recv*int64(size)) / elapsed / (1024 * 1024)
 	fmt.Printf(
-		"BENCH mode=%s clients=%d size=%dB crypto=%s fec=%d:%d dur=%.2fs | QPS=%.1f payload=%.2fMB/s (bi=%.2fMB/s) | recv=%d/%d err=%d | RTT p50=%.2fms p95=%.2fms p99=%.2fms max=%.2fms | pids=%v\n",
+		"BENCH mode=%s clients=%d size=%dB crypto=%s fec=%d:%d dur=%.2fs | QPS=%.1f payload=%.2fMB/s (bi=%.2fMB/s) | recv=%d/%d err=%d seqErr=%d payloadErr=%d | RTT p50=%.2fms p95=%.2fms p99=%.2fms max=%.2fms | pids=%v\n",
 		benchMode, clients, size, cryptoMode, ds, ps, elapsed, qps, payloadMBs, payloadMBs*2, recv, sent, errs,
+		totalSeqErr.Load(), totalPayloadErr.Load(),
 		pct(0.50), pct(0.95), pct(0.99), pct(1.0), workerPids,
 	)
 	return nil

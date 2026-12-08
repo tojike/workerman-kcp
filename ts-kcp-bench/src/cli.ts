@@ -22,6 +22,7 @@ const { values } = parseArgs({
     framed: { type: 'string', default: 'true' },
     mtu: { type: 'string', default: String(DEFAULT_BENCH_CONFIG.mtu) },
     interval: { type: 'string', default: String(DEFAULT_BENCH_CONFIG.interval) },
+    nc: { type: 'string', default: 'true' },
   },
 });
 
@@ -49,10 +50,11 @@ const cfg = {
   framed: values.framed !== 'false' && values.framed !== '0',
   mtu: Number(values.mtu),
   interval: Number(values.interval),
+  nc: values.nc !== 'false' && values.nc !== '0',
 };
 
 console.log(
-  `[ts-kcp-bench] target=${cfg.target} clients=${cfg.clients} mode=${cfg.mode} rate=${cfg.rate}/s size=${cfg.size}B duration=${cfg.durationSec}s crypto=${cfg.crypto} fec=${cfg.fecDs}:${cfg.fecPs} oob=${cfg.oobRatio} framed=${cfg.framed}`
+  `[ts-kcp-bench] target=${cfg.target} clients=${cfg.clients} mode=${cfg.mode} rate=${cfg.rate}/s size=${cfg.size}B duration=${cfg.durationSec}s crypto=${cfg.crypto} fec=${cfg.fecDs}:${cfg.fecPs} oob=${cfg.oobRatio} framed=${cfg.framed} nc=${cfg.nc}`
 );
 
 let tickIdx = 0;
@@ -70,7 +72,7 @@ const runner = new BenchRunner(cfg, {
   onDone: (s) => {
     console.log('\n=== Final Summary ===');
     console.log(`Elapsed:     ${s.elapsedSec}s`);
-    console.log(`Messages:    sent=${s.sent} recv=${s.recv} inflight=${s.inflight} errors=${s.errors}`);
+    console.log(`Messages:    sent=${s.sent} recv=${s.recv} inflight=${s.inflight} errors=${s.errors} seqErr=${s.seqErrors} payloadErr=${s.payloadErrors}`);
     console.log(`OOB:         sent=${s.oobSent} recv=${s.oobRecv}`);
     console.log(`Throughput:  avgQPS=${s.qps} tx=${s.txMbps} MB/s rx=${s.rxMbps} MB/s`);
     console.log(`RTT (ms):    min=${s.rttMin} p50=${s.rttP50} p95=${s.rttP95} p99=${s.rttP99} max=${s.rttMax}`);

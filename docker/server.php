@@ -118,13 +118,23 @@ $worker->onWorkerStart = static function (KcpWorker $w) use ($cryptoMode, $fecDs
     $w->rxOob = 0;
     $lastMsgs = 0;
     $lastBytes = 0;
+    $readCpuSec = static function (): float {
+        $ru = getrusage();
+        return ($ru['ru_utime.tv_sec'] ?? 0) + ($ru['ru_utime.tv_usec'] ?? 0) / 1_000_000.0
+            + ($ru['ru_stime.tv_sec'] ?? 0) + ($ru['ru_stime.tv_usec'] ?? 0) / 1_000_000.0;
+    };
+    $baseCpuSec = $readCpuSec();
+    $lastCpuSec = $baseCpuSec;
 
     if ($statsInterval > 0) {
-        Timer::repeat($statsInterval, static function () use ($w, $pid, $statsInterval, &$lastMsgs, &$lastBytes): void {
+        Timer::repeat($statsInterval, static function () use ($w, $pid, $statsInterval, &$lastMsgs, &$lastBytes, $readCpuSec, $baseCpuSec, &$lastCpuSec): void {
             $dMsgs = $w->rxMsgs - $lastMsgs;
             $dBytes = $w->rxBytes - $lastBytes;
             $lastMsgs = $w->rxMsgs;
             $lastBytes = $w->rxBytes;
+            $nowCpuSec = $readCpuSec();
+            $cpuPct = (($nowCpuSec - $lastCpuSec) / $statsInterval) * 100.0;
+            $lastCpuSec = $nowCpuSec;
             if ($w->getSessionCount() === 0 && $dMsgs === 0) {
                 return;
             }
@@ -135,7 +145,7 @@ $worker->onWorkerStart = static function (KcpWorker $w) use ($cryptoMode, $fecDs
             }
             $snmp = $w->getSnmpSnapshot();
             Worker::safeEcho(sprintf(
-                "[stats worker#%d pid=%d] sessions=%d(max=%d) qps=%.1f rx=%.2fMB/s pkts=%d/%d retrans=%d fecRec=%d csumErr=%d oob=%d maxJitter=%.2fms mem=%.2fMB\n",
+                "[stats worker#%d pid=%d] sessions=%d(max=%d) qps=%.1f rx=%.2fMB/s pkts=%d/%d retrans=%d(lost=%d,fast=%d,early=%d) repeat=%d fecRec=%d(late=%d) csumErr=%d oob=%d maxJitter=%.2fms cpu=%.1f%% cpuSec=%.3f mem=%.2fMB\n",
                 $w->id,
                 $pid,
                 $w->getSessionCount(),
@@ -145,10 +155,17 @@ $worker->onWorkerStart = static function (KcpWorker $w) use ($cryptoMode, $fecDs
                 $snmp['inPkts'],
                 $snmp['outPkts'],
                 $snmp['retransSegs'],
+                $snmp['lostSegs'],
+                $snmp['fastRetransSegs'],
+                $snmp['earlyRetransSegs'],
+                $snmp['repeatSegs'],
                 $snmp['fecRecovered'],
+                $snmp['fecRecoveredLate'],
                 $snmp['inCsumErrors'],
                 $snmp['oobPackets'],
                 $jitter,
+                $cpuPct,
+                $nowCpuSec - $baseCpuSec,
                 memory_get_usage(true) / (1024 * 1024)
             ));
         });

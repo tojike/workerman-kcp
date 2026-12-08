@@ -23,6 +23,7 @@ export interface BenchConfig {
   framed: boolean;
   mtu: number;
   interval: number;
+  nc: boolean;
 }
 
 export interface RttBucket {
@@ -69,6 +70,8 @@ export interface MetricsSnapshot {
   oobSent: number;
   oobRecv: number;
   errors: number;
+  seqErrors: number;
+  payloadErrors: number;
   inflight: number;
   qps: number;
   txMbps: number;
@@ -102,6 +105,7 @@ export const DEFAULT_BENCH_CONFIG: BenchConfig = {
   framed: true,
   mtu: 1400,
   interval: 20,
+  nc: true,
 };
 
 const MAGIC = Buffer.from('KCPB', 'ascii');
@@ -124,6 +128,7 @@ interface VirtualUser {
   id: number;
   client: KcpClient;
   seq: number;
+  expectedSeq: number;
   nextSendAt: number;
   awaitingReply: boolean;
 }
@@ -143,6 +148,8 @@ export class BenchRunner {
   private oobSent = 0;
   private oobRecv = 0;
   private errors = 0;
+  private seqErrors = 0;
+  private payloadErrors = 0;
   private lastRecv = 0;
   private lastTxBytes = 0;
   private lastRxBytes = 0;
@@ -197,6 +204,8 @@ export class BenchRunner {
     this.oobSent = 0;
     this.oobRecv = 0;
     this.errors = 0;
+    this.seqErrors = 0;
+    this.payloadErrors = 0;
     this.lastRecv = 0;
     this.lastTxBytes = 0;
     this.lastRxBytes = 0;
@@ -354,6 +363,7 @@ export class BenchRunner {
         id,
         client: null as unknown as KcpClient,
         seq: 0,
+        expectedSeq: 1,
         nextSendAt: now + delay,
         awaitingReply: false,
       };
@@ -372,7 +382,7 @@ export class BenchRunner {
         nodelay: true,
         interval: this.cfg.interval,
         resend: 2,
-        nc: true,
+        nc: this.cfg.nc,
         sndWnd: 256,
         rcvWnd: 256,
         onMessage: (data) => this.handleReply(user, data),
@@ -442,12 +452,17 @@ export class BenchRunner {
     }
 
     const buf = Buffer.allocUnsafe(this.cfg.size);
+    const seq = ++u.seq >>> 0;
     MAGIC.copy(buf, 0);
-    buf.writeUInt32BE(++u.seq >>> 0, 4);
+    buf.writeUInt32BE(seq, 4);
     buf.writeDoubleBE(now, 8);
     buf.writeUInt32BE(0, 16); // worker PID slot filled by server pid-echo
     if (this.cfg.size > 20) {
       this.padBuf.copy(buf, 20, 0, this.cfg.size - 20);
+      // Tag first & last payload byte with seq-derived check byte to catch truncation/corruption
+      const tag = (seq ^ u.id ^ 0x5a) & 0xff;
+      buf[20] = tag;
+      buf[this.cfg.size - 1] = tag;
     }
 
     if (u.client.send(buf)) {
@@ -460,7 +475,25 @@ export class BenchRunner {
     this.recv++;
     u.awaitingReply = false;
 
-    if (data.length >= 20 && data[0] === 0x4b && data[1] === 0x43 && data[2] === 0x50 && data[3] === 0x42) {
+    if (
+      data.length === this.cfg.size &&
+      data.length >= 20 &&
+      data[0] === 0x4b &&
+      data[1] === 0x43 &&
+      data[2] === 0x50 &&
+      data[3] === 0x42
+    ) {
+      const seq = data.readUInt32BE(4);
+      if (seq !== u.expectedSeq) {
+        this.seqErrors++;
+      }
+      u.expectedSeq = (seq + 1) >>> 0;
+      if (this.cfg.size > 20) {
+        const tag = (seq ^ u.id ^ 0x5a) & 0xff;
+        if (data[20] !== tag || data[this.cfg.size - 1] !== tag) {
+          this.payloadErrors++;
+        }
+      }
       const sentAt = data.readDoubleBE(8);
       const rtt = Math.max(0, now - sentAt);
       this.windowRtts.push(rtt);
@@ -471,6 +504,8 @@ export class BenchRunner {
       if (workerPid > 0) {
         this.workerPids.set(workerPid, (this.workerPids.get(workerPid) ?? 0) + 1);
       }
+    } else {
+      this.payloadErrors++;
     }
 
     if (this.running && this.cfg.mode === 'pingpong') {
@@ -529,6 +564,8 @@ export class BenchRunner {
       oobSent: this.oobSent,
       oobRecv: this.oobRecv,
       errors: this.errors,
+      seqErrors: this.seqErrors,
+      payloadErrors: this.payloadErrors,
       inflight: Math.max(0, this.sent - this.recv),
       qps: Number(qps.toFixed(1)),
       txMbps: Number(txMbps.toFixed(2)),

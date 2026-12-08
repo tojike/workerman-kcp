@@ -618,6 +618,28 @@ test('P0/P1 guards: maxSessions cap, FEC completed-group guard, KcpScheduler hea
         check($dec->decode($p) === [], 'Trailing parity ignored on completed group');
     }
 
+    // 2b. FEC recoveredCount vs recoveredLateCount (distinguish true loss vs jitter-delayed arrival)
+    $now2 = 2000;
+    $enc2 = new KcpFec(4, 2, static function () use (&$now2): int { return $now2 += 5; });
+    $dec2 = new KcpFec(4, 2);
+    $d0 = $enc2->encode('shard-0');
+    $d1 = $enc2->encode('shard-1');
+    $d2 = $enc2->encode('shard-2');
+    $d3 = $enc2->encode('shard-3');
+    // Deliver d0, d2, parity[0], parity[1] (missing d1 and d3) -> RS recovers both d1 and d3
+    check($dec2->decode($d0['data']) === [], 'd0 buffered');
+    check($dec2->decode($d2['data']) === [], 'd2 buffered');
+    check($dec2->decode($d3['parity'][0]) === [], 'p0 buffered');
+    $rec = $dec2->decode($d3['parity'][1]);
+    check($rec === ['shard-1', 'shard-3'], 'RS recovers missing d1 and d3');
+    check($dec2->recoveredCount === 2 && $dec2->recoveredLateCount === 0, 'Before late arrival: recovered=2, late=0');
+    // Now d3 arrives late (jitter), while d1 was genuinely dropped
+    check($dec2->decode($d3['data']) === [], 'Late d3 ignored after recovery');
+    check($dec2->recoveredCount === 2 && $dec2->recoveredLateCount === 1, 'After late d3: recovered=2, late=1 (true loss=1)');
+    // Duplicate of late d3 must not double-count recoveredLateCount
+    check($dec2->decode($d3['data']) === [], 'Duplicate late d3 ignored');
+    check($dec2->recoveredLateCount === 1, 'Duplicate late d3 does not increment recoveredLateCount');
+
     // 3. KcpState::send rejects >255 frags without mutating previous segment
     $st = new KcpState(1, static function (): void {});
     $st->setMtu(64); // mss=40

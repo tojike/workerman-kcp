@@ -54,8 +54,10 @@ final class KcpSnmp
     public int $lostSegs = 0;
     /** KCP 收到重复分段数 */
     public int $repeatSegs = 0;
-    /** FEC 成功恢复的缺失数据分片总数 */
+    /** FEC 成功恢复的缺失数据分片总数（含因抖动晚到而提前还原的分片，口径对齐 kcp-go） */
     public int $fecRecovered = 0;
+    /** FEC 恢复后原数据分片随后迟到的计数（抖动/乱序提前还原；真丢包恢复 ≈ fecRecovered - fecRecoveredLate） */
+    public int $fecRecoveredLate = 0;
     /** FEC 矩阵求逆或解码异常次数 */
     public int $fecErrs = 0;
     /** 收到的 FEC 校验分片总数 */
@@ -99,6 +101,7 @@ final class KcpSnmp
         $fec = $session->getFecDecoder();
         if ($fec !== null) {
             $this->fecRecovered += $fec->recoveredCount;
+            $this->fecRecoveredLate += $fec->recoveredLateCount;
             $this->fecErrs += $fec->fecErrors;
             $this->fecParityShards += $fec->parityReceived;
         }
@@ -121,6 +124,7 @@ final class KcpSnmp
         $repeatSegs = $this->repeatSegs;
         $kcpInErrors = $this->kcpInErrors;
         $fecRecovered = $this->fecRecovered;
+        $fecRecoveredLate = $this->fecRecoveredLate;
         $fecErrs = $this->fecErrs;
         $fecParityShards = $this->fecParityShards;
 
@@ -141,6 +145,7 @@ final class KcpSnmp
             $fec = $session->getFecDecoder();
             if ($fec !== null) {
                 $fecRecovered += $fec->recoveredCount;
+                $fecRecoveredLate += $fec->recoveredLateCount;
                 $fecErrs += $fec->fecErrors;
                 $fecParityShards += $fec->parityReceived;
             }
@@ -168,6 +173,7 @@ final class KcpSnmp
             'lostSegs' => $lostSegs,
             'repeatSegs' => $repeatSegs,
             'fecRecovered' => $fecRecovered,
+            'fecRecoveredLate' => $fecRecoveredLate,
             'fecErrs' => $fecErrs,
             'fecParityShards' => $fecParityShards,
             'oobPackets' => $this->oobPackets,
@@ -201,6 +207,7 @@ final class KcpSnmp
         $this->lostSegs = 0;
         $this->repeatSegs = 0;
         $this->fecRecovered = 0;
+        $this->fecRecoveredLate = 0;
         $this->fecErrs = 0;
         $this->fecParityShards = 0;
         $this->oobPackets = 0;
@@ -222,6 +229,7 @@ final class KcpSnmp
             $fec = $session->getFecDecoder();
             if ($fec !== null) {
                 $fec->recoveredCount = 0;
+                $fec->recoveredLateCount = 0;
                 $fec->fecErrors = 0;
                 $fec->parityReceived = 0;
             }
