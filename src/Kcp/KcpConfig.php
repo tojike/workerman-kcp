@@ -77,6 +77,15 @@ final class KcpConfig
     /** 单 Worker 最大并发活跃会话数（0 为不限），防止 UDP 洪泛导致 OOM */
     public int $maxSessions = 10000;
 
+    /** UDP 内核接收缓冲区大小（SO_RCVBUF，字节，0 表示使用系统默认） */
+    public int $readBufferSize = 0;
+
+    /** UDP 内核发送缓冲区大小（SO_SNDBUF，字节，0 表示使用系统默认） */
+    public int $writeBufferSize = 0;
+
+    /** DiffServ QoS 优先级标记 DSCP（0~63，0 表示不设置；如 EF=46） */
+    public int $dscp = 0;
+
     /** 默认应用层粘包拆包协议类（null 表示裸可靠字节流） */
     public ?string $protocol = Frame::class;
 
@@ -181,6 +190,36 @@ final class KcpConfig
             throw new InvalidArgumentException('Max sessions must be >= 0');
         }
         $this->maxSessions = $maxSessions;
+        return $this;
+    }
+
+    /** 设置 UDP 套接字内核接收缓冲区大小（SO_RCVBUF，字节，0 保持默认） */
+    public function setReadBuffer(int $bytes): self
+    {
+        if ($bytes < 0) {
+            throw new InvalidArgumentException('Read buffer size must be >= 0');
+        }
+        $this->readBufferSize = $bytes;
+        return $this;
+    }
+
+    /** 设置 UDP 套接字内核发送缓冲区大小（SO_SNDBUF，字节，0 保持默认） */
+    public function setWriteBuffer(int $bytes): self
+    {
+        if ($bytes < 0) {
+            throw new InvalidArgumentException('Write buffer size must be >= 0');
+        }
+        $this->writeBufferSize = $bytes;
+        return $this;
+    }
+
+    /** 设置 IPv4/IPv6 DSCP QoS 值（0~63，如 EF=46；0 保持默认） */
+    public function setDscp(int $dscp): self
+    {
+        if ($dscp < 0 || $dscp > 63) {
+            throw new InvalidArgumentException('DSCP must be in range 0..63');
+        }
+        $this->dscp = $dscp;
         return $this;
     }
 

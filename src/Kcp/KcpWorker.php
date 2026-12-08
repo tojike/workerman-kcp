@@ -12,6 +12,7 @@ use Workerman\Worker;
 use function count;
 use function explode;
 use function str_starts_with;
+use function strlen;
 use function substr;
 use const DIRECTORY_SEPARATOR;
 
@@ -30,6 +31,7 @@ class KcpWorker extends Worker
 
     private ?KcpUdpSocket $udpSocket = null;
     private ?KcpScheduler $scheduler = null;
+    private KcpSnmp $snmp;
 
     /** @var array<string, KcpSession> Session map keyed by (localIp#ifIndex|remoteAddr) or remoteAddr */
     private array $sessions = [];
@@ -40,6 +42,7 @@ class KcpWorker extends Worker
     public function __construct(?string $socketName = null, array $socketContext = [])
     {
         $this->kcp = new KcpConfig();
+        $this->snmp = new KcpSnmp();
 
         $explicitProtocol = false;
         if ($socketName !== null) {
@@ -73,6 +76,49 @@ class KcpWorker extends Worker
         return count($this->sessions);
     }
 
+    /** 返回本 Worker 进程的 SNMP 统计对象 */
+    public function getSnmp(): KcpSnmp
+    {
+        return $this->snmp;
+    }
+
+    /**
+     * 导出包含当前所有活跃会话实时计数的 SNMP 指标快照（适合 Prometheus/监控日志）。
+     *
+     * @return array<string, int>
+     */
+    public function getSnmpSnapshot(): array
+    {
+        return $this->snmp->snapshot($this->sessions);
+    }
+
+    /** 重置本 Worker 的 SNMP 累计指标 */
+    public function resetSnmp(): void
+    {
+        $this->snmp->reset($this->sessions);
+    }
+
+    /** 运行期动态设置监听 UDP 套接字内核接收缓冲区（SO_RCVBUF，字节） */
+    public function setReadBuffer(int $bytes): bool
+    {
+        $this->kcp->setReadBuffer($bytes);
+        return $this->udpSocket !== null && $this->udpSocket->setReadBuffer($bytes);
+    }
+
+    /** 运行期动态设置监听 UDP 套接字内核发送缓冲区（SO_SNDBUF，字节） */
+    public function setWriteBuffer(int $bytes): bool
+    {
+        $this->kcp->setWriteBuffer($bytes);
+        return $this->udpSocket !== null && $this->udpSocket->setWriteBuffer($bytes);
+    }
+
+    /** 运行期动态设置监听 UDP 套接字 DiffServ QoS 优先级标记（0~63） */
+    public function setDscp(int $dscp): bool
+    {
+        $this->kcp->setDscp($dscp);
+        return $this->udpSocket !== null && $this->udpSocket->setDscp($dscp);
+    }
+
     /**
      * 绑定 UDP 监听套接字，校验多进程 SO_REUSEPORT 配置，按需启用 PKTINFO 并初始化全局调度器。
      */
@@ -99,6 +145,7 @@ class KcpWorker extends Worker
                 $this->kcp->strictLocalAddress,
                 false
             );
+            $this->udpSocket->applyConfig($this->kcp);
         }
 
         $this->ensureScheduler(static::$globalEvent);
@@ -138,16 +185,22 @@ class KcpWorker extends Worker
 
         $crypto = $this->kcp->resolveCrypto();
         $now = $this->scheduler ? $this->scheduler->now() : null;
+        $snmp = $this->snmp;
 
         foreach ($packets as $pkt) {
             $wire = $pkt['data'];
+            $snmp->inPkts++;
+            $snmp->bytesReceived += strlen($wire);
+
             $plaintext = $crypto !== null ? $crypto->decrypt($wire) : $wire;
             if ($plaintext === null) {
+                $snmp->inCsumErrors++;
                 continue;
             }
 
             $info = KcpCodec::inspectPacket($plaintext);
             if (!$info['valid']) {
+                $snmp->inErrs++;
                 continue;
             }
 
@@ -165,6 +218,7 @@ class KcpWorker extends Worker
             );
 
             if ($session === null) {
+                $snmp->inErrs++;
                 continue;
             }
 
@@ -280,8 +334,11 @@ class KcpWorker extends Worker
                         unset($this->sessions[$k]);
                     }
                 }
-            }
+            },
+            null,
+            $this->snmp
         );
+        $this->snmp->recordOpen(true);
 
         $connection = new KcpConnection($session, $remoteAddress, $localAddress, $ifIndex);
         $connection->worker = $this;

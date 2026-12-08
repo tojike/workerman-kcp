@@ -53,6 +53,9 @@ $ackNoDelay = $envBool('ACK_NODELAY', true);
 $sndWnd = $envInt('SND_WND', 256);
 $rcvWnd = $envInt('RCV_WND', 256);
 $idleTimeout = $envFloat('IDLE_TIMEOUT', 30.0);
+$readBuf = $envInt('READ_BUF', 0);
+$writeBuf = $envInt('WRITE_BUF', 0);
+$dscp = $envInt('DSCP', 0);
 $framed = $envBool('FRAMED', true);
 $echoMode = strtolower($envStr('ECHO_MODE', 'pid-echo')); // echo | pid-echo | sink
 $statsInterval = $envFloat('STATS_INTERVAL', 5.0);
@@ -75,6 +78,9 @@ $worker->kcp
     ->setAckNoDelay($ackNoDelay)
     ->setFec($fecDs, $fecPs)
     ->setIdleTimeout($idleTimeout)
+    ->setReadBuffer($readBuf)
+    ->setWriteBuffer($writeBuf)
+    ->setDscp($dscp)
     ->setProtocol($worker->protocol);
 
 if ($cryptoMode !== 'none') {
@@ -97,13 +103,16 @@ $worker->onWorkerStart = static function (KcpWorker $w) use ($cryptoMode, $fecDs
     $pktInfo = $udp && $udp->isPktInfoEnabled() ? 'on' : 'off';
 
     Worker::safeEcho(sprintf(
-        "[worker#%d pid=%d] ready listen=%s loop=%s reusePort=%s pktInfo=%s crypto=%s fec=%d:%d framed=%s mode=%s\n",
+        "[worker#%d pid=%d] ready listen=%s loop=%s reusePort=%s pktInfo=%s rcvBuf=%d sndBuf=%d dscp=%d crypto=%s fec=%d:%d framed=%s mode=%s\n",
         $w->id,
         $pid,
         $udp ? $udp->getLocalAddress() : $w->getSocketName(),
         $loopClass,
         $w->reusePort ? 'on' : 'off',
         $pktInfo,
+        $udp ? $udp->getReadBuffer() : 0,
+        $udp ? $udp->getWriteBuffer() : 0,
+        $udp ? $udp->getDscp() : -1,
         $cryptoMode,
         $fecDs,
         $fecPs,
@@ -131,14 +140,21 @@ $worker->onWorkerStart = static function (KcpWorker $w) use ($cryptoMode, $fecDs
             if ($sched) {
                 $sched->maxJitterMs = 0.0;
             }
+            $snmp = $w->getSnmpSnapshot();
             Worker::safeEcho(sprintf(
-                "[stats worker#%d pid=%d] sessions=%d qps=%.1f rx=%.2fMB/s oob=%d maxJitter=%.2fms mem=%.2fMB\n",
+                "[stats worker#%d pid=%d] sessions=%d(max=%d) qps=%.1f rx=%.2fMB/s pkts=%d/%d retrans=%d fecRec=%d csumErr=%d oob=%d maxJitter=%.2fms mem=%.2fMB\n",
                 $w->id,
                 $pid,
                 $w->getSessionCount(),
+                $snmp['maxConn'],
                 $dMsgs / $statsInterval,
                 $dBytes / $statsInterval / (1024 * 1024),
-                $w->rxOob,
+                $snmp['inPkts'],
+                $snmp['outPkts'],
+                $snmp['retransSegs'],
+                $snmp['fecRecovered'],
+                $snmp['inCsumErrors'],
+                $snmp['oobPackets'],
                 $jitter,
                 memory_get_usage(true) / (1024 * 1024)
             ));

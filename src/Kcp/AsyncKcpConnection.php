@@ -44,6 +44,7 @@ class AsyncKcpConnection extends KcpConnection
     /** @var resource|null */
     private $socket = null;
     private ?KcpUdpSocket $udpSocket = null;
+    private KcpSnmp $snmp;
     private bool $connected = false;
 
     /**
@@ -59,6 +60,7 @@ class AsyncKcpConnection extends KcpConnection
         array $contextOption = []
     ) {
         $this->kcp = $config ?? new KcpConfig();
+        $this->snmp = new KcpSnmp();
         $this->conv = $conv !== null ? ($conv & 0xFFFFFFFF) : unpack('V', random_bytes(4))[1];
         $this->contextOption = $contextOption;
 
@@ -112,6 +114,7 @@ class AsyncKcpConnection extends KcpConnection
 
         stream_set_blocking($this->socket, false);
         $this->udpSocket = new KcpUdpSocket($this->socket, false, false, true);
+        $this->udpSocket->applyConfig($this->kcp);
         $this->localAddress = $this->udpSocket->getLocalAddress();
 
         $scheduler = self::getSchedulerForLoop($this->eventLoop, $this->kcp);
@@ -124,8 +127,12 @@ class AsyncKcpConnection extends KcpConnection
             static function (string $wire) use ($udpSocket, $remoteAddress): void {
                 $udpSocket->sendTo($wire, $remoteAddress);
             },
-            $scheduler
+            $scheduler,
+            null,
+            null,
+            $this->snmp
         );
+        $this->snmp->recordOpen(false);
 
         $this->bindSession($session);
         $this->eventLoop->onReadable($this->socket, $this->baseRead(...));
@@ -154,6 +161,43 @@ class AsyncKcpConnection extends KcpConnection
             $this->connect();
         }
         return parent::sendOob($payload);
+    }
+
+    /** 获取本客户端连接的 SNMP 统计对象 */
+    public function getSnmp(): KcpSnmp
+    {
+        return $this->snmp;
+    }
+
+    /**
+     * 导出本客户端连接的实时 SNMP 指标快照。
+     *
+     * @return array<string, int>
+     */
+    public function getSnmpSnapshot(): array
+    {
+        return $this->snmp->snapshot($this->session !== null ? [$this->session] : []);
+    }
+
+    /** 动态设置客户端 UDP 套接字接收缓冲区（SO_RCVBUF，字节） */
+    public function setReadBuffer(int $bytes): bool
+    {
+        $this->kcp->setReadBuffer($bytes);
+        return $this->udpSocket !== null && $this->udpSocket->setReadBuffer($bytes);
+    }
+
+    /** 动态设置客户端 UDP 套接字发送缓冲区（SO_SNDBUF，字节） */
+    public function setWriteBuffer(int $bytes): bool
+    {
+        $this->kcp->setWriteBuffer($bytes);
+        return $this->udpSocket !== null && $this->udpSocket->setWriteBuffer($bytes);
+    }
+
+    /** 动态设置客户端 UDP 套接字 DiffServ QoS 优先级标记（0~63） */
+    public function setDscp(int $dscp): bool
+    {
+        $this->kcp->setDscp($dscp);
+        return $this->udpSocket !== null && $this->udpSocket->setDscp($dscp);
     }
 
     /**

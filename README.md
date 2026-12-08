@@ -64,7 +64,8 @@ workerman-kcp/
 │       ├── KcpCrypto.php           # AES-GCM / AES-CFB+CRC32 / SimpleXOR
 │       ├── KcpFec.php              # GF(2^8) Reed-Solomon FEC + autoTune + OOB
 │       ├── KcpScheduler.php        # 全局最小堆 deadline 调度器与空闲清理
-│       ├── KcpUdpSocket.php        # IPv4/IPv6、PKTINFO 源地址保持、批量收包
+│       ├── KcpSnmp.php             # 进程/连接级 SNMP 统计与指标快照（对齐 kcp-go/snmp.go）
+│       ├── KcpUdpSocket.php        # IPv4/IPv6、PKTINFO 源地址保持、SO_RCVBUF/SNDBUF/DSCP、批量收包
 │       ├── KcpSession.php          # 会话封装（字节流缓冲、Frame 切帧、背压）
 │       ├── KcpConnection.php       # 稳定的服务端连接对象
 │       ├── KcpWorker.php           # Workerman 服务端 Worker 子类
@@ -235,6 +236,8 @@ docker logs -f workerman-kcp-event
 | `NODELAY` / `INTERVAL` / `RESEND` / `NC` | `1` / `20` / `2` / `1` | KCP `NoDelay` 参数 |
 | `SND_WND` / `RCV_WND` | `256` / `256` | 发送/接收窗口（分段数） |
 | `IDLE_TIMEOUT` | `30` | 空闲会话超时清理秒数（`0` 关闭） |
+| `READ_BUF` / `WRITE_BUF` | `4194304` / `4194304` | UDP 内核收发缓冲区 `SO_RCVBUF`/`SO_SNDBUF`（字节，Compose 默认 4MB，`0` 保持系统默认） |
+| `DSCP` | `0` | DiffServ QoS 优先级标记（`0~63`，如 EF=`46`，`0` 不设置） |
 | `FRAMED` | `1` | `1` 使用 Workerman `Frame` 协议，`0` 为裸字节流 |
 | `ECHO_MODE` | `pid-echo` | `echo` / `pid-echo`（压测包回写 Worker PID）/ `sink` |
 
@@ -242,26 +245,26 @@ docker logs -f workerman-kcp-event
 
 ## 性能基准数据
 
-测试环境：**Intel Core Ultra 5 245K** · Linux Docker 内网（零 NAT）· PHP 8.3.37（**OPcache + Tracing JIT 开启**）+ `ext-event` + `SO_REUSEPORT` + `IPV6_PKTINFO` · 统一开启 **`AES-256-GCM + FEC(4,2) + Frame`** · 全部测试 **`err = 0`**：
+测试环境：**Intel Core Ultra 5 245K** · Linux Docker 内网（零 NAT）· PHP 8.3.37（**OPcache + Tracing JIT 开启**）+ `ext-event` + `SO_REUSEPORT` + `IPV6_PKTINFO` + `SO_RCVBUF/SO_SNDBUF=4MB` · 统一开启 **`AES-256-GCM + FEC(4,2) + Frame`** · 全部测试 **`err = 0`**：
 
 | 测试项（闭环 `pingpong`） | Workerman PHP（4 Workers） | Workerman PHP（8 Workers） |
 | --- | --- | --- |
-| **256B 小包 QPS** | `107,078 QPS`（`52.28 MB/s` 双向） | **`149,252 QPS`**（`72.88 MB/s` 双向） |
-| **256B RTT (P50 / P99)** | `0.70 / 1.84 ms` | `0.66 / 3.52 ms` |
-| **2048B 中包 QPS / 双向吞吐** | `46,441 QPS` / `181.41 MB/s` | **`74,874 QPS`** / **`292.48 MB/s`** |
-| **2048B RTT (P50 / P99)** | `1.19 / 31.11 ms` | **`1.07 / 3.72 ms`** |
-| **4096B 大包 QPS / 双向吞吐** | `26,465 QPS` / `206.76 MB/s` | **`40,974 QPS`** / **`320.11 MB/s`** |
-| **4096B RTT (P50 / P99)** | `1.37 / 32.21 ms` | `1.59 / 31.72 ms` |
+| **256B 小包 QPS** | `105,149 QPS`（`51.34 MB/s` 双向） | **`171,314 QPS`**（`83.65 MB/s` 双向） |
+| **256B RTT (P50 / P99)** | `0.67 / 1.90 ms` | `0.63 / 2.43 ms` |
+| **2048B 中包 QPS / 双向吞吐** | `43,505 QPS` / `169.94 MB/s` | **`78,181 QPS`** / **`305.40 MB/s`** |
+| **2048B RTT (P50 / P99)** | `1.54 / 4.81 ms` | **`1.08 / 3.30 ms`** |
+| **4096B 大包 QPS / 双向吞吐** | `26,387 QPS` / `206.15 MB/s` | **`45,561 QPS`** / **`355.94 MB/s`** |
+| **4096B RTT (P50 / P99)** | `2.87 / 6.01 ms` | **`1.92 / 5.34 ms`** |
 | **内存占用** | ~`4 MB / Worker`（空闲会话 **`4.16 KB / 连接`**） | ~`4 MB / Worker`（8 进程共 32 MB） |
 
-> **说明**：开启 PHP 8.3 Tracing JIT 并采用定长结构体 `KcpSegment` 后，单核吞吐相比纯解释执行提升约 **37%~50%**；8 进程通过 `SO_REUSEPORT` 无锁分片在全加密 + RS-FEC 下可稳定达到 **14.9 万 QPS** 与 **320 MB/s 双向吞吐**。若 `onMessage` 存在重度 CPU 计算，建议通过 Task Worker / 异步队列解耦。
+> **说明**：开启 PHP 8.3 Tracing JIT、定长结构体 `KcpSegment` 及 `4MB` UDP 内核缓冲区后，8 进程通过 `SO_REUSEPORT` 无锁分片在全加密 + RS-FEC 下可稳定达到 **17.1 万 QPS** 与 **355 MB/s 双向吞吐**，且 4096B 大包 `P99` 稳定压在 **`5.34 ms`**。若 `onMessage` 存在重度 CPU 计算，建议通过 Task Worker / 异步队列解耦。
 
 ---
 
 ## 测试与压测
 
 ```bash
-# 1. 单元测试与 kcp-go Golden Vector 校验（138 项断言）
+# 1. 单元测试与 kcp-go Golden Vector 校验（160 项断言）
 php tests/kcp_unit_test.php
 
 # 2. PHP <-> kcp-go 双向实网互通测试（7 组全覆盖：AES-GCM/CFB/XOR + FEC + OOB + IPv4/IPv6）

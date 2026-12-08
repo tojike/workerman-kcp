@@ -120,6 +120,7 @@ final class KcpState
     public int $earlyRetransSegs = 0;
     public int $lostSegs = 0;
     public int $repeatSegs = 0;
+    public int $inErrors = 0;
 
     /**
      * @param int $conv 会话编号（uint32）
@@ -439,6 +440,7 @@ final class KcpState
     {
         $totalLen = strlen($data);
         if ($totalLen < self::IKCP_OVERHEAD) {
+            $this->inErrors++;
             return -1;
         }
 
@@ -455,17 +457,20 @@ final class KcpState
             $offset += self::IKCP_OVERHEAD;
 
             if ($hdr['conv'] !== $this->conv) {
+                $this->inErrors++;
                 return -1;
             }
 
             $segLen = $hdr['len'];
             if ($totalLen - $offset < $segLen) {
+                $this->inErrors++;
                 return -2;
             }
 
             $cmd = $hdr['cmd'];
             if ($cmd !== KcpCodec::CMD_PUSH && $cmd !== KcpCodec::CMD_ACK
                 && $cmd !== KcpCodec::CMD_WASK && $cmd !== KcpCodec::CMD_WINS) {
+                $this->inErrors++;
                 return -3;
             }
 

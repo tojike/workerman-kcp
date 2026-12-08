@@ -689,4 +689,120 @@ test('IPv6 wildcard [::] PKTINFO source preservation + strictLocalAddress guard'
     }
 });
 
+test('Socket buffers (SO_RCVBUF/SO_SNDBUF), DSCP, and Worker/Client KcpSnmp metrics', function (): void {
+    // Config validation
+    $cfgErr = false;
+    try {
+        (new KcpConfig())->setDscp(64);
+    } catch (InvalidArgumentException) {
+        $cfgErr = true;
+    }
+    check($cfgErr, 'KcpConfig::setDscp rejects values > 63');
+
+    $loop = new Select();
+    $key = KcpCrypto::pbkdf2Key('snmp-pass', 'snmp-salt', 1024, 32);
+
+    $worker = new KcpWorker('udp://127.0.0.1:0');
+    $worker->kcp
+        ->setNoDelay(true, 10, 2, true)
+        ->setFec(4, 2)
+        ->setCrypto(KcpCrypto::MODE_AES_GCM, $key)
+        ->setReadBuffer(262144)
+        ->setWriteBuffer(262144)
+        ->setDscp(46); // EF (Expedited Forwarding)
+
+    $worker->onMessage = static function (KcpConnection $c, string $data): void {
+        $c->send('ok:' . $data);
+    };
+    $worker->onOob = static function (KcpConnection $c, string $data): void {
+        $c->sendOob('oob:' . $data);
+    };
+
+    $worker->attachEventLoop($loop);
+    $worker->listen(true);
+
+    $udp = $worker->getUdpSocket();
+    check($udp->getReadBuffer() >= 262144, 'SO_RCVBUF applied (>= 262144, got ' . $udp->getReadBuffer() . ')');
+    check($udp->getWriteBuffer() >= 262144, 'SO_SNDBUF applied (>= 262144, got ' . $udp->getWriteBuffer() . ')');
+    check($udp->getDscp() === 46, 'IPv4 DSCP 46 applied (got ' . $udp->getDscp() . ')');
+
+    $port = $udp->getLocalPort();
+
+    // Send a forged/tampered UDP packet to verify inCsumErrors counter
+    $badSock = stream_socket_client("udp://127.0.0.1:{$port}");
+    fwrite($badSock, str_repeat("\xAB", 48));
+    fclose($badSock);
+
+    $cliCfg = (new KcpConfig())
+        ->setNoDelay(true, 10, 2, true)
+        ->setFec(4, 2)
+        ->setCrypto(KcpCrypto::MODE_AES_GCM, $key)
+        ->setReadBuffer(131072)
+        ->setWriteBuffer(131072)
+        ->setDscp(46);
+
+    $client = new AsyncKcpConnection("udp://127.0.0.1:{$port}", $cliCfg, 7007);
+    $gotMsg = '';
+    $gotOob = '';
+    $client->onMessage = static function (KcpConnection $c, string $m) use (&$gotMsg, &$gotOob, $loop): void {
+        $gotMsg = $m;
+        if ($gotOob !== '') {
+            $loop->stop();
+        }
+    };
+    $client->onOob = static function (KcpConnection $c, string $m) use (&$gotMsg, &$gotOob, $loop): void {
+        $gotOob = $m;
+        if ($gotMsg !== '') {
+            $loop->stop();
+        }
+    };
+    $client->connect($loop);
+    $client->send('hello-snmp');
+    $client->sendOob('ping-oob');
+
+    $timeoutId = $loop->delay(3.0, static fn () => $loop->stop());
+    $loop->run();
+    $loop->offDelay($timeoutId);
+
+    check($gotMsg === 'ok:hello-snmp', 'Encrypted message roundtrip succeeded for SNMP check');
+    check($gotOob === 'oob:ping-oob', 'Encrypted OOB roundtrip succeeded for SNMP check');
+
+    $srvSnap = $worker->getSnmpSnapshot();
+    check($srvSnap['passiveOpens'] === 1, 'Server SNMP passiveOpens === 1');
+    check($srvSnap['currEstab'] === 1, 'Server SNMP currEstab === 1 while open');
+    check($srvSnap['maxConn'] === 1, 'Server SNMP maxConn === 1');
+    check($srvSnap['inCsumErrors'] === 1, 'Server SNMP inCsumErrors === 1 after tampered UDP packet');
+    check($srvSnap['inPkts'] >= 2 && $srvSnap['outPkts'] >= 2, 'Server SNMP inPkts/outPkts recorded');
+    check($srvSnap['bytesReceived'] > 0 && $srvSnap['bytesSent'] > 0, 'Server SNMP wire bytes recorded');
+    check($srvSnap['inSegs'] >= 1 && $srvSnap['outSegs'] >= 1, 'Server SNMP live KCP inSegs/outSegs aggregated');
+    check($srvSnap['inBytes'] > 0 && $srvSnap['outBytes'] > 0, 'Server SNMP app inBytes/outBytes recorded');
+    check($srvSnap['oobPackets'] === 2, 'Server SNMP oobPackets === 2 (1 recv + 1 send)');
+
+    $cliSnap = $client->getSnmpSnapshot();
+    check($cliSnap['activeOpens'] === 1 && $cliSnap['currEstab'] === 1, 'Client SNMP activeOpens/currEstab === 1');
+    check($cliSnap['oobPackets'] === 2, 'Client SNMP oobPackets === 2');
+
+    $savedInSegs = $srvSnap['inSegs'];
+    $savedOutSegs = $srvSnap['outSegs'];
+
+    // Close all sessions and verify closed-session metrics are folded and never lost
+    $client->close();
+    foreach ($worker->connections as $conn) {
+        $conn->close();
+    }
+
+    $afterClose = $worker->getSnmpSnapshot();
+    check($afterClose['currEstab'] === 0, 'Server SNMP currEstab drops to 0 after close');
+    check($afterClose['maxConn'] === 1, 'Server SNMP maxConn retained after close');
+    check($afterClose['inSegs'] === $savedInSegs, 'Server SNMP inSegs preserved after session close');
+    check($afterClose['outSegs'] === $savedOutSegs, 'Server SNMP outSegs preserved after session close');
+
+    $worker->resetSnmp();
+    $afterReset = $worker->getSnmpSnapshot();
+    check($afterReset['inPkts'] === 0 && $afterReset['inSegs'] === 0 && $afterReset['inCsumErrors'] === 0, 'resetSnmp clears cumulative counters');
+
+    $worker->stop(true);
+    AsyncKcpConnection::resetSchedulers();
+});
+
 echo "\nAll unit tests passed! ({$passed} assertions)\n";

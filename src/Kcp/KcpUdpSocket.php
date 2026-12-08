@@ -7,11 +7,15 @@ namespace Workerman\Kcp;
 use Closure;
 use RuntimeException;
 use Socket;
+use function constant;
 use function defined;
 use function function_exists;
+use function is_array;
+use function is_int;
 use function restore_error_handler;
 use function set_error_handler;
 use function socket_cmsg_space;
+use function socket_get_option;
 use function socket_import_stream;
 use function socket_last_error;
 use function socket_recvmsg;
@@ -31,6 +35,10 @@ use const AF_INET;
 use const AF_INET6;
 use const IPPROTO_IP;
 use const IPPROTO_IPV6;
+use const PHP_OS_FAMILY;
+use const SO_RCVBUF;
+use const SO_SNDBUF;
+use const SOL_SOCKET;
 
 /**
  * UDP 套接字封装层，支持 IPv4/IPv6 双栈、通配符监听、
@@ -108,6 +116,150 @@ final class KcpUdpSocket
     public function getLocalPort(): int
     {
         return $this->localPort;
+    }
+
+    /**
+     * 设置 UDP 套接字内核接收缓冲区（SO_RCVBUF，字节）。
+     */
+    public function setReadBuffer(int $bytes): bool
+    {
+        if ($this->socket === null || $bytes <= 0) {
+            return false;
+        }
+        $noop = self::$noopErrorHandler ??= static fn (): bool => true;
+        set_error_handler($noop);
+        try {
+            return socket_set_option($this->socket, SOL_SOCKET, SO_RCVBUF, $bytes);
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    /**
+     * 读取内核实际生效的 UDP 接收缓冲区大小（Linux 会自动翻倍并受 net.core.rmem_max 限制）。
+     */
+    public function getReadBuffer(): int
+    {
+        if ($this->socket === null) {
+            return 0;
+        }
+        $noop = self::$noopErrorHandler ??= static fn (): bool => true;
+        set_error_handler($noop);
+        try {
+            $val = socket_get_option($this->socket, SOL_SOCKET, SO_RCVBUF);
+            return is_int($val) ? $val : 0;
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    /**
+     * 设置 UDP 套接字内核发送缓冲区（SO_SNDBUF，字节）。
+     */
+    public function setWriteBuffer(int $bytes): bool
+    {
+        if ($this->socket === null || $bytes <= 0) {
+            return false;
+        }
+        $noop = self::$noopErrorHandler ??= static fn (): bool => true;
+        set_error_handler($noop);
+        try {
+            return socket_set_option($this->socket, SOL_SOCKET, SO_SNDBUF, $bytes);
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    /**
+     * 读取内核实际生效的 UDP 发送缓冲区大小。
+     */
+    public function getWriteBuffer(): int
+    {
+        if ($this->socket === null) {
+            return 0;
+        }
+        $noop = self::$noopErrorHandler ??= static fn (): bool => true;
+        set_error_handler($noop);
+        try {
+            $val = socket_get_option($this->socket, SOL_SOCKET, SO_SNDBUF);
+            return is_int($val) ? $val : 0;
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    /**
+     * 设置 DiffServ QoS 优先级标记 DSCP（0~63，内部左移 2 位写入 IP_TOS / IPV6_TCLASS，与 kcp-go SetDSCP 一致）。
+     */
+    public function setDscp(int $dscp): bool
+    {
+        if ($this->socket === null || $dscp < 0 || $dscp > 63) {
+            return false;
+        }
+        $tos = ($dscp & 0x3F) << 2;
+        // PHP ext-sockets 未定义 IP_TOS 常量：Linux=1，Windows/Darwin/BSD=3
+        $ipTosOpt = defined('IP_TOS')
+            ? (int)constant('IP_TOS')
+            : (PHP_OS_FAMILY === 'Linux' ? 1 : 3);
+
+        $noop = self::$noopErrorHandler ??= static fn (): bool => true;
+        set_error_handler($noop);
+        try {
+            if ($this->isIpv6) {
+                $okV6 = defined('IPV6_TCLASS')
+                    && socket_set_option($this->socket, IPPROTO_IPV6, (int)constant('IPV6_TCLASS'), $tos);
+                // Linux 双栈套接字同时尝试设置 IP_TOS 以覆盖 IPv4 映射流量
+                $okV4 = socket_set_option($this->socket, IPPROTO_IP, $ipTosOpt, $tos);
+                return $okV6 || $okV4;
+            }
+            return socket_set_option($this->socket, IPPROTO_IP, $ipTosOpt, $tos);
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    /**
+     * 读取当前生效的 DSCP 值（未设置或平台不支持时返回 -1）。
+     */
+    public function getDscp(): int
+    {
+        if ($this->socket === null) {
+            return -1;
+        }
+        $ipTosOpt = defined('IP_TOS')
+            ? (int)constant('IP_TOS')
+            : (PHP_OS_FAMILY === 'Linux' ? 1 : 3);
+
+        $noop = self::$noopErrorHandler ??= static fn (): bool => true;
+        set_error_handler($noop);
+        try {
+            if ($this->isIpv6 && defined('IPV6_TCLASS')) {
+                $val = socket_get_option($this->socket, IPPROTO_IPV6, (int)constant('IPV6_TCLASS'));
+                if (is_int($val)) {
+                    return ($val >> 2) & 0x3F;
+                }
+            }
+            $val = socket_get_option($this->socket, IPPROTO_IP, $ipTosOpt);
+            return is_int($val) ? (($val >> 2) & 0x3F) : -1;
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    /**
+     * 按 KcpConfig 批量应用非零的套接字缓冲区与 DSCP 配置。
+     */
+    public function applyConfig(KcpConfig $config): void
+    {
+        if ($config->readBufferSize > 0) {
+            $this->setReadBuffer($config->readBufferSize);
+        }
+        if ($config->writeBufferSize > 0) {
+            $this->setWriteBuffer($config->writeBufferSize);
+        }
+        if ($config->dscp > 0) {
+            $this->setDscp($config->dscp);
+        }
     }
 
     /**

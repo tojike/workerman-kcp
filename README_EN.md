@@ -64,7 +64,8 @@ workerman-kcp/
 │       ├── KcpCrypto.php           # AES-GCM / AES-CFB+CRC32 / SimpleXOR
 │       ├── KcpFec.php              # GF(2^8) Reed-Solomon FEC + autoTune + OOB
 │       ├── KcpScheduler.php        # Global min-heap deadline scheduler & idle reaper
-│       ├── KcpUdpSocket.php        # IPv4/IPv6, PKTINFO source preservation, batch recv
+│       ├── KcpSnmp.php             # Worker/client SNMP metrics & snapshot (aligned with kcp-go/snmp.go)
+│       ├── KcpUdpSocket.php        # IPv4/IPv6, PKTINFO source preservation, SO_RCVBUF/SNDBUF/DSCP, batch recv
 │       ├── KcpSession.php          # Session pipeline (stream buffer, framing, backpressure)
 │       ├── KcpConnection.php       # Stable Workerman server connection
 │       ├── KcpWorker.php           # Workerman UDP/KCP server worker
@@ -229,6 +230,8 @@ docker logs -f workerman-kcp-event
 | `NODELAY` / `INTERVAL` / `RESEND` / `NC` | `1` / `20` / `2` / `1` | KCP `NoDelay` parameters |
 | `SND_WND` / `RCV_WND` | `256` / `256` | Send / receive window sizes (segments) |
 | `IDLE_TIMEOUT` | `30` | Idle session timeout in seconds (`0` disables reaping) |
+| `READ_BUF` / `WRITE_BUF` | `4194304` / `4194304` | UDP kernel `SO_RCVBUF`/`SO_SNDBUF` in bytes (Compose default 4MB; `0` keeps OS default) |
+| `DSCP` | `0` | DiffServ QoS DSCP value (`0..63`, e.g. EF=`46`; `0` keeps default) |
 | `FRAMED` | `1` | `1` = Workerman `Frame`, `0` = raw byte stream |
 | `ECHO_MODE` | `pid-echo` | `echo` / `pid-echo` (stamps handling worker PID for sharding checks) / `sink` |
 
@@ -236,16 +239,16 @@ docker logs -f workerman-kcp-event
 
 ## Benchmarks
 
-Environment: **Intel Core Ultra 5 245K** · Linux Docker internal bridge (zero NAT) · PHP 8.3.37 (**OPcache + Tracing JIT enabled**) + `ext-event` + `SO_REUSEPORT` + `IPV6_PKTINFO` · **`AES-256-GCM + FEC(4,2) + Frame`** · **`err = 0`** across all runs:
+Environment: **Intel Core Ultra 5 245K** · Linux Docker internal bridge (zero NAT) · PHP 8.3.37 (**OPcache + Tracing JIT enabled**) + `ext-event` + `SO_REUSEPORT` + `IPV6_PKTINFO` + `SO_RCVBUF/SO_SNDBUF=4MB` · **`AES-256-GCM + FEC(4,2) + Frame`** · **`err = 0`** across all runs:
 
 | Workload (Closed-loop `pingpong`) | Workerman PHP (4 Workers) | Workerman PHP (8 Workers) |
 | --- | --- | --- |
-| **256B QPS** | `107,078 QPS` (`52.28 MB/s` bi-dir) | **`149,252 QPS`** (`72.88 MB/s` bi-dir) |
-| **256B RTT (P50 / P99)** | `0.70 / 1.84 ms` | `0.66 / 3.52 ms` |
-| **2048B QPS / Bi-dir Throughput** | `46,441 QPS` / `181.41 MB/s` | **`74,874 QPS`** / **`292.48 MB/s`** |
-| **2048B RTT (P50 / P99)** | `1.19 / 31.11 ms` | **`1.07 / 3.72 ms`** |
-| **4096B QPS / Bi-dir Throughput** | `26,465 QPS` / `206.76 MB/s` | **`40,974 QPS`** / **`320.11 MB/s`** |
-| **4096B RTT (P50 / P99)** | `1.37 / 32.21 ms` | `1.59 / 31.72 ms` |
+| **256B QPS** | `105,149 QPS` (`51.34 MB/s` bi-dir) | **`171,314 QPS`** (`83.65 MB/s` bi-dir) |
+| **256B RTT (P50 / P99)** | `0.67 / 1.90 ms` | `0.63 / 2.43 ms` |
+| **2048B QPS / Bi-dir Throughput** | `43,505 QPS` / `169.94 MB/s` | **`78,181 QPS`** / **`305.40 MB/s`** |
+| **2048B RTT (P50 / P99)** | `1.54 / 4.81 ms` | **`1.08 / 3.30 ms`** |
+| **4096B QPS / Bi-dir Throughput** | `26,387 QPS` / `206.15 MB/s` | **`45,561 QPS`** / **`355.94 MB/s`** |
+| **4096B RTT (P50 / P99)** | `2.87 / 6.01 ms` | **`1.92 / 5.34 ms`** |
 | **Memory** | ~`4 MB / worker` (**`4.16 KB` / idle session**) | ~`4 MB / worker` (32 MB total) |
 
 ---

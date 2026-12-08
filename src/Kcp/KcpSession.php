@@ -29,6 +29,7 @@ final class KcpSession
     private ?KcpFec $fecEncoder = null;
     private ?KcpFec $fecDecoder = null;
     private ?KcpScheduler $scheduler;
+    private ?KcpSnmp $snmp;
 
     /** @var callable(string):void Sends encrypted/raw UDP datagram to peer */
     private $udpSender;
@@ -47,6 +48,7 @@ final class KcpSession
      * @param callable(string):void $udpSender
      * @param ?callable(KcpSession):void $onClosed
      * @param ?callable():int $kcpClockMs Optional deterministic ms clock for tests
+     * @param ?KcpSnmp $snmp 可选进程/客户端级 SNMP 统计对象
      */
     public function __construct(
         int $conv,
@@ -54,7 +56,8 @@ final class KcpSession
         callable $udpSender,
         ?KcpScheduler $scheduler = null,
         ?callable $onClosed = null,
-        ?callable $kcpClockMs = null
+        ?callable $kcpClockMs = null,
+        ?KcpSnmp $snmp = null
     ) {
         $this->id = ++self::$idRecorder;
         $this->conv = $conv & 0xFFFFFFFF;
@@ -62,6 +65,7 @@ final class KcpSession
         $this->udpSender = $udpSender;
         $this->scheduler = $scheduler;
         $this->onClosed = $onClosed;
+        $this->snmp = $snmp;
         $this->crypto = $config->resolveCrypto();
         $this->lastActiveAt = $scheduler ? $scheduler->now() : (hrtime(true) / 1_000_000_000.0);
 
@@ -170,8 +174,15 @@ final class KcpSession
         if ($this->closed) {
             return;
         }
+        if ($this->snmp !== null) {
+            $this->snmp->inPkts++;
+            $this->snmp->bytesReceived += strlen($wire);
+        }
         $plaintext = $this->crypto !== null ? $this->crypto->decrypt($wire) : $wire;
         if ($plaintext === null) {
+            if ($this->snmp !== null) {
+                $this->snmp->inCsumErrors++;
+            }
             return;
         }
         $this->inputPlaintext($plaintext, $now);
@@ -194,6 +205,9 @@ final class KcpSession
             $oobConv = unpack('V', $plaintext, KcpCodec::FEC_PACKET_HEADER_SIZE)[1];
             if ($oobConv !== $this->conv) {
                 return;
+            }
+            if ($this->snmp !== null) {
+                $this->snmp->oobPackets++;
             }
             $oobPayload = substr($plaintext, KcpCodec::OOB_HEADER_SIZE);
             $this->dispatchOob($oobPayload);
@@ -270,6 +284,10 @@ final class KcpSession
             $offset += strlen($chunk);
         }
 
+        if ($this->snmp !== null) {
+            $this->snmp->outBytes += $len;
+        }
+
         $this->lastActiveAt = $this->scheduler ? $this->scheduler->now() : (hrtime(true) / 1_000_000_000.0);
 
         if (!$this->config->writeDelay || $this->kcp->waitSnd() >= $this->kcp->getSndWnd()) {
@@ -300,6 +318,11 @@ final class KcpSession
 
         $pkt = KcpFec::encodeOob($this->conv, $payload);
         $wire = $this->crypto !== null ? $this->crypto->encrypt($pkt) : $pkt;
+        if ($this->snmp !== null) {
+            $this->snmp->oobPackets++;
+            $this->snmp->outPkts++;
+            $this->snmp->bytesSent += strlen($wire);
+        }
         $this->lastActiveAt = $this->scheduler ? $this->scheduler->now() : (hrtime(true) / 1_000_000_000.0);
         ($this->udpSender)($wire);
         return true;
@@ -361,6 +384,13 @@ final class KcpSession
             $connection->handleSessionClosed();
         }
 
+        // 关闭前将本会话 KCP/FEC 累计指标归并到全局 SNMP，避免断连后统计丢失
+        $snmp = $this->snmp;
+        $this->snmp = null;
+        if ($snmp !== null) {
+            $snmp->foldClosedSession($this);
+        }
+
         // Break object/closure reference cycles so PHP refcounting frees memory immediately
         $this->udpSender = null;
         $this->fecEncoder = null;
@@ -377,16 +407,28 @@ final class KcpSession
         if ($this->fecEncoder !== null) {
             $encoded = $this->fecEncoder->encode($kcpPacket, KcpFec::MAX_ENCODE_LATENCY_MS);
             $wire = $this->crypto !== null ? $this->crypto->encrypt($encoded['data']) : $encoded['data'];
+            if ($this->snmp !== null) {
+                $this->snmp->outPkts++;
+                $this->snmp->bytesSent += strlen($wire);
+            }
             ($this->udpSender)($wire);
 
             foreach ($encoded['parity'] as $parityPkt) {
                 $parityWire = $this->crypto !== null ? $this->crypto->encrypt($parityPkt) : $parityPkt;
+                if ($this->snmp !== null) {
+                    $this->snmp->outPkts++;
+                    $this->snmp->bytesSent += strlen($parityWire);
+                }
                 ($this->udpSender)($parityWire);
             }
             return;
         }
 
         $wire = $this->crypto !== null ? $this->crypto->encrypt($kcpPacket) : $kcpPacket;
+        if ($this->snmp !== null) {
+            $this->snmp->outPkts++;
+            $this->snmp->bytesSent += strlen($wire);
+        }
         ($this->udpSender)($wire);
     }
 
@@ -399,6 +441,9 @@ final class KcpSession
         while (($chunk = $this->kcp->recv()) !== null) {
             if ($chunk === '') {
                 continue;
+            }
+            if ($this->snmp !== null) {
+                $this->snmp->inBytes += strlen($chunk);
             }
             $this->recvBuffer .= $chunk;
             $appended = true;
