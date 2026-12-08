@@ -4,6 +4,7 @@
 
 [![PHP](https://img.shields.io/badge/PHP-%3E%3D8.1-777BB4.svg)](https://www.php.net/)
 [![Workerman](https://img.shields.io/badge/Workerman-5.x-009688.svg)](https://www.workerman.net/)
+[![Packagist](https://img.shields.io/packagist/v/tojike/workerman-kcp.svg)](https://packagist.org/packages/tojike/workerman-kcp)
 [![kcp-go Compatible](https://img.shields.io/badge/kcp--go-v5%20Wire%20Compatible-00ADD8.svg)](https://github.com/xtaci/kcp-go)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](MIT-LICENSE.txt)
 
@@ -85,9 +86,16 @@ workerman-kcp/
 
 ---
 
-## 运行要求
+## 安装
 
-- **PHP** `>= 8.1`（推荐 PHP 8.3+）
+```bash
+composer require tojike/workerman-kcp
+```
+
+### 运行要求
+
+- **PHP** `>= 8.1`（推荐 PHP 8.3+ 并开启 OPcache Tracing JIT）
+- **核心依赖**：自动安装 `workerman/workerman` `^5.0`
 - **必需扩展**：`openssl`、`sockets`、`json`
 - **生产 Linux 强烈推荐**：`ext-event`（`libevent`，替代 `Select`）、`pcntl`、`posix`
   > 注意：加载 `ext-event` 时，`event.so` 必须在 `sockets.so` 之后加载（例如写入 `conf.d/zz-event.ini`）。

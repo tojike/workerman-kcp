@@ -1,65 +1,53 @@
 {
-    "name": "workerman/workerman",
+    "name": "tojike/workerman-kcp",
     "type": "library",
+    "description": "Pure PHP resident-memory KCP networking framework for Workerman with Reed-Solomon FEC, AES-GCM/CFB/XOR encryption, OOB, and kcp-go v5 wire compatibility.",
     "keywords": [
-        "event-loop",
-        "asynchronous",
-        "http",
-        "framework"
+        "workerman",
+        "kcp",
+        "kcp-go",
+        "udp",
+        "arq",
+        "fec",
+        "reed-solomon",
+        "aes-gcm",
+        "realtime",
+        "game-server"
     ],
-    "homepage": "https://www.workerman.net",
+    "homepage": "https://github.com/tojike/workerman-kcp",
     "license": "MIT",
-    "description": "An asynchronous event driven PHP framework for easily building fast, scalable network applications.",
     "authors": [
         {
-            "name": "walkor",
-            "email": "walkor@workerman.net",
-            "homepage": "https://www.workerman.net",
+            "name": "tojike",
+            "homepage": "https://github.com/tojike",
             "role": "Developer"
         }
     ],
     "support": {
-        "email": "walkor@workerman.net",
-        "issues": "https://github.com/walkor/workerman/issues",
-        "forum": "https://www.workerman.net/questions",
-        "wiki": "https://www.workerman.net/doc/workerman/",
-        "source": "https://github.com/walkor/workerman"
+        "issues": "https://github.com/tojike/workerman-kcp/issues",
+        "source": "https://github.com/tojike/workerman-kcp"
     },
     "require": {
         "php": ">=8.1",
         "ext-json": "*",
-        "workerman/coroutine": "^1.1 || dev-main"
+        "ext-openssl": "*",
+        "ext-sockets": "*",
+        "workerman/workerman": "^5.0"
     },
     "suggest": {
-        "ext-event": "For better performance. "
+        "ext-event": "Strongly recommended for high-concurrency Linux production (libevent).",
+        "ext-pcntl": "Required for multi-worker processes on Linux.",
+        "ext-posix": "Required for multi-worker daemon mode on Linux.",
+        "ext-opcache": "Recommended with PHP 8.3+ Tracing JIT for +37%~50% throughput."
     },
     "autoload": {
         "psr-4": {
-            "Workerman\\": "src"
-        }
-    },
-    "autoload-dev": {
-        "psr-4": {
-            "Tests\\": "tests/"
-        }
-    },
-    "minimum-stability": "dev",
-    "conflict": {
-        "ext-swow": "<v1.0.0"
-    },
-    "require-dev": {
-        "pestphp/pest": "^2.36 || ^3 || ^4 || ^5",
-        "mockery/mockery": "^1.6.12",
-        "guzzlehttp/guzzle": "^7.10",
-        "phpstan/phpstan": "^2.1"
-    },
-    "config": {
-        "allow-plugins": {
-            "pestphp/pest-plugin": true
+            "Workerman\\Kcp\\": "src/Kcp/"
         }
     },
     "scripts": {
-        "analyze": "php -d memory_limit=1G vendor/phpstan/phpstan/phpstan.phar",
-        "test": "pest --colors=always"
+        "test": "php tests/kcp_unit_test.php",
+        "test:interop": "php tests/kcp_interop_test.php",
+        "bench": "php tests/kcp_bench.php"
     }
 }

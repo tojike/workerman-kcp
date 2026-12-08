@@ -11,18 +11,11 @@ use Workerman\Timer;
 use Workerman\Worker;
 
 $autoload = __DIR__ . '/../vendor/autoload.php';
-if (is_file($autoload)) {
-    require_once $autoload;
-} else {
-    spl_autoload_register(static function (string $class): void {
-        if (str_starts_with($class, 'Workerman\\')) {
-            $file = __DIR__ . '/../src/' . str_replace('\\', '/', substr($class, 10)) . '.php';
-            if (is_file($file)) {
-                require_once $file;
-            }
-        }
-    });
+if (!is_file($autoload)) {
+    fwrite(STDERR, "[FATAL] Missing vendor/autoload.php. Run `composer install` first.\n");
+    exit(1);
 }
+require_once $autoload;
 
 if (!extension_loaded('event')) {
     fwrite(STDERR, "[FATAL] ext-event is not loaded. Refusing to fall back to Select.\n");

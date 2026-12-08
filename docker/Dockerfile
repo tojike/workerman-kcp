@@ -24,6 +24,7 @@ RUN composer install --no-dev --no-interaction --no-scripts --optimize-autoloade
 
 COPY src /app/src
 COPY docker/server.php /app/docker/server.php
+RUN composer dump-autoload --no-dev --optimize --no-interaction
 
 EXPOSE 9000/udp
 

@@ -1,0 +1,6 @@
+/docker export-ignore
+/tests export-ignore
+/ts-kcp-bench export-ignore
+/.gitignore export-ignore
+/.gitattributes export-ignore
+/README_EN.md export-ignore

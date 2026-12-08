@@ -4,6 +4,7 @@
 
 [![PHP](https://img.shields.io/badge/PHP-%3E%3D8.1-777BB4.svg)](https://www.php.net/)
 [![Workerman](https://img.shields.io/badge/Workerman-5.x-009688.svg)](https://www.workerman.net/)
+[![Packagist](https://img.shields.io/packagist/v/tojike/workerman-kcp.svg)](https://packagist.org/packages/tojike/workerman-kcp)
 [![kcp-go Compatible](https://img.shields.io/badge/kcp--go-v5%20Wire%20Compatible-00ADD8.svg)](https://github.com/xtaci/kcp-go)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](MIT-LICENSE.txt)
 
@@ -85,9 +86,16 @@ workerman-kcp/
 
 ---
 
-## Requirements
+## Installation
 
-- **PHP** `>= 8.1` (PHP 8.3+ recommended)
+```bash
+composer require tojike/workerman-kcp
+```
+
+### Requirements
+
+- **PHP** `>= 8.1` (PHP 8.3+ with OPcache Tracing JIT recommended)
+- **Dependency**: `workerman/workerman` `^5.0` (installed automatically)
 - **Required extensions**: `openssl`, `sockets`, `json`
 - **Recommended for Linux production**: `ext-event` (`libevent`), `pcntl`, `posix`
   > Note: `event.so` must be loaded **after** `sockets.so` (e.g. via `conf.d/zz-event.ini`).
