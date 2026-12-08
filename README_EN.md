@@ -138,8 +138,14 @@ $worker->kcp
     ->setAckNoDelay(true)
     ->setFec(4, 2)
     ->setCrypto(KcpCrypto::MODE_AES_GCM, $key)
+    ->setReadBuffer(4194304)
+    ->setWriteBuffer(4194304)
+    ->setDscp(46)
     ->setIdleTimeout(30.0)
     ->setMaxSessions(10000);
+
+// Export live per-worker SNMP counters (Prometheus / periodic logging):
+// $snmp = $worker->getSnmpSnapshot(); // pkts / bytes / retransSegs / fecRecovered / inCsumErrors ...
 
 $worker->onConnect = static function (KcpConnection $conn): void {
     echo "Connected: conv={$conn->getConv()} remote={$conn->getRemoteAddress()}\n";
@@ -264,15 +270,18 @@ Environment: **Intel Core Ultra 5 245K** · Linux Docker internal bridge (zero N
 ## Testing & Load Generation
 
 ```bash
-# 1. Unit tests & kcp-go golden vectors
-php tests/kcp_unit_test.php
+# 0. Install dependencies (after cloning the repository)
+composer install
+
+# 1. Unit tests & kcp-go golden vectors (160 assertions)
+composer test
 
 # 2. Live bidirectional PHP <-> kcp-go interop tests (7 scenarios)
 cd tests/interop && go build -o interop . && cd ../..
-php tests/kcp_interop_test.php
+composer test:interop
 
 # 3. Local throughput & idle-session memory benchmark
-php tests/kcp_bench.php
+composer bench
 
 # 4. TypeScript concurrent load tester & real-time Web UI (http://127.0.0.1:3000)
 cd ts-kcp-bench && npm install && npm run ui

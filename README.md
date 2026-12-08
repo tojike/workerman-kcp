@@ -138,7 +138,14 @@ $worker->kcp
     ->setAckNoDelay(true)
     ->setFec(4, 2)
     ->setCrypto(KcpCrypto::MODE_AES_GCM, $key)
-    ->setIdleTimeout(30.0);
+    ->setReadBuffer(4194304)
+    ->setWriteBuffer(4194304)
+    ->setDscp(46)
+    ->setIdleTimeout(30.0)
+    ->setMaxSessions(10000);
+
+// 如需接入 Prometheus 或定时监控，可随时获取本 Worker 的 SNMP 指标快照：
+// $snmp = $worker->getSnmpSnapshot(); // pkts / bytes / retransSegs / fecRecovered / inCsumErrors ...
 
 $worker->onConnect = static function (KcpConnection $conn): void {
     echo "Connected: conv={$conn->getConv()} remote={$conn->getRemoteAddress()}\n";
@@ -272,15 +279,18 @@ docker logs -f workerman-kcp-event
 ## 测试与压测
 
 ```bash
+# 0. 安装依赖（首次克隆仓库后执行）
+composer install
+
 # 1. 单元测试与 kcp-go Golden Vector 校验（160 项断言）
-php tests/kcp_unit_test.php
+composer test
 
 # 2. PHP <-> kcp-go 双向实网互通测试（7 组全覆盖：AES-GCM/CFB/XOR + FEC + OOB + IPv4/IPv6）
 cd tests/interop && go build -o interop . && cd ../..
-php tests/kcp_interop_test.php
+composer test:interop
 
 # 3. 本机基础基准与千级空闲会话内存测试
-php tests/kcp_bench.php
+composer bench
 ```
 
 仓库内置了零运行时依赖的 TypeScript 并发压测与本地实时可视化控制台（详见 [ts-kcp-bench/README.md](ts-kcp-bench/README.md)），支持拖动滑块实时调节并发与频率、一键阶梯压测、以及导出 Markdown / 带曲线截图的独立 HTML / JSON 压测报告：
