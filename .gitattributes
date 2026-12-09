@@ -1,4 +1,5 @@
 /docker export-ignore
+/docs export-ignore
 /tests export-ignore
 /ts-kcp-bench export-ignore
 /.gitignore export-ignore
