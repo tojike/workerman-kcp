@@ -75,6 +75,10 @@ workerman-kcp/
 │   ├── Dockerfile                  # Linux PHP 8.3 (OPcache Tracing JIT) + ext-event + sockets/pcntl/posix
 │   ├── docker-compose.yml          # One-command 4-worker ext-event KCP server
 │   └── server.php                  # Env-configurable resident KCP server
+├── docs/
+│   ├── WEAK_NETWORK.md             # Full weak-network & congestion benchmark report (Chinese)
+│   ├── WEAK_NETWORK_EN.md          # Full weak-network & congestion benchmark report (English)
+│   └── weaknet/                    # Reproducible netem/tbf scripts & 136-run raw JSON results
 ├── tests/
 │   ├── kcp_unit_test.php           # Golden vectors + ARQ + FEC + lifecycle unit tests
 │   ├── kcp_interop_test.php        # 7 live bidirectional PHP <-> kcp-go interop tests
@@ -291,7 +295,7 @@ Fixed stack: **`AES-256-GCM + Frame + 4 Workers (ext-event) + 4MB UDP Buf`** (`t
 # 0. Install dependencies (after cloning the repository)
 composer install
 
-# 1. Unit tests & kcp-go golden vectors (160 assertions)
+# 1. Unit tests & kcp-go golden vectors (169 assertions)
 composer test
 
 # 2. Live bidirectional PHP <-> kcp-go interop tests (7 scenarios)
@@ -306,6 +310,85 @@ cd ts-kcp-bench && npm install && npm run ui
 ```
 
 See [ts-kcp-bench/README_EN.md](ts-kcp-bench/README_EN.md) for live concurrency sliders, stepped load tests, and Markdown/HTML/JSON report export.
+
+---
+
+## Development Best Practices
+
+Under `ext-event`, every KCP session on a worker shares one event loop. **Never run synchronous blocking I/O** (blocking PDO, `curl`, `phpredis`) inside `onMessage`, or KCP ACKs and retransmit timers for all sessions on that worker will stall.
+
+Just like native Workerman, `KcpWorker` registers each persistent `KcpConnection` in `$worker->connections[$conn->id]`. Because **`$conn->id` auto-increments per worker process**, multi-worker deployments (`count > 1` + `reusePort = true`) should encode a globally routable `client_id` — e.g. `"{$nodeId}:{$worker->id}:{$pid}:{$conn->id}"` (including `$pid` prevents stale replies from hitting a new connection if a worker restarts and resets `$id`).
+
+### 1. Cross-Process Async Dispatch & `client_id` Push-Back (GatewayWorker Pattern, Recommended)
+
+Ideal for database writes, third-party HTTP calls, heavy CPU work, or cross-node fanout: `onMessage` only enqueues work non-blockingly, while separate business workers execute slow I/O and publish replies back to the owning `KcpWorker`.
+
+```php
+<?php
+
+use Workerman\Kcp\KcpConnection;
+use Workerman\Kcp\KcpWorker;
+use Workerman\Redis\Client as AsyncRedis;
+
+$nodeId = 'kcp-1';
+
+$worker->onWorkerStart = static function (KcpWorker $w) use ($nodeId): void {
+    $pid = getmypid();
+    $channel = "kcp:push:{$nodeId}:{$w->id}";
+
+    // 1. Subscribe to this worker's dedicated push channel using a non-blocking client
+    //    (workerman/redis, workerman/channel, or internal AsyncTcpConnection)
+    $sub = new AsyncRedis('redis://127.0.0.1:6379');
+    $sub->subscribe([$channel], static function (string $ch, string $raw) use ($w, $pid): void {
+        [$targetPid, $connId, $payload] = json_decode($raw, true);
+        if ((int)$targetPid !== $pid) {
+            return; // Drop stale reply from before a worker restart
+        }
+        $conn = $w->connections[(int)$connId] ?? null;
+        if ($conn instanceof KcpConnection && !$conn->isClosed()) {
+            $conn->send($payload); // Or $conn->sendOob($payload) for unreliable fast path
+        }
+    });
+
+    // 2. Reusable async client for non-blocking enqueueing
+    $w->asyncPub = new AsyncRedis('redis://127.0.0.1:6379');
+};
+
+$worker->onMessage = static function (KcpConnection $conn, string $data) use ($nodeId): void {
+    /** @var KcpWorker $w */
+    $w = $conn->worker;
+    $clientId = "{$nodeId}:{$w->id}:" . getmypid() . ":{$conn->id}";
+
+    // Non-blocking enqueue to business workers; return immediately
+    $w->asyncPub->lPush('biz:tasks', json_encode([
+        'client_id' => $clientId,
+        'payload'   => $data,
+    ], JSON_UNESCAPED_UNICODE));
+};
+```
+
+> Business workers consume `biz:tasks`, perform any blocking DB/HTTP logic, parse `[$nodeId, $workerId, $pid, $connId]` from `client_id`, and `PUBLISH` `[pid, connId, payload]` to `kcp:push:{$nodeId}:{$workerId}`.
+
+### 2. In-Process Async Workerman Clients (Lightweight)
+
+For fast Redis lookups, token checks, or internal async HTTP requests, call `workerman/redis`, `workerman/http-client`, or `AsyncTcpConnection` directly inside `onMessage` and check `!$conn->isClosed()` in the callback:
+
+```php
+$worker->onMessage = static function (KcpConnection $conn, string $data) use ($asyncRedis): void {
+    $asyncRedis->get("token:{$data}", static function (?string $uid) use ($conn): void {
+        if (!$conn->isClosed()) {
+            $conn->send($uid !== null ? "ok:{$uid}" : 'unauthorized');
+        }
+    });
+};
+```
+
+### 3. Frame-Sync / Room Servers: In-Memory Hot Path + Async Persistence
+
+- **Keep auth/matchmaking over HTTP**: Validate tokens, query DBs, and assign the target KCP node before the UDP session begins.
+- **Broadcast in memory**: Maintain `$rooms[$roomId][$conn->id] = $conn` inside `KcpWorker` (cleaning up in `onClose`), collect inputs in `onMessage`, and broadcast ticks via `Timer::repeat` using `$c->send()` / `$c->sendOob()`.
+- **Persist asynchronously**: Push match results/audit logs via Pattern 1 at round end.
+- **Legacy sync code**: If synchronous PDO/ORM is unavoidable, switch `Worker::$eventLoopClass` to `Workerman\Events\Swow` so blocking I/O yields per coroutine without stalling KCP timers; for ultra-low-latency high-tick workloads, **`ext-event` + async decoupling** remains recommended.
 
 ---
 

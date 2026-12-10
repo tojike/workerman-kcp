@@ -75,6 +75,10 @@ workerman-kcp/
 │   ├── Dockerfile                  # Linux PHP 8.3 (OPcache Tracing JIT) + ext-event + sockets/pcntl/posix
 │   ├── docker-compose.yml          # 一键启动 4 Workers ext-event KCP 服务
 │   └── server.php                  # 环境变量驱动的常驻 KCP 测试/演示服务端
+├── docs/
+│   ├── WEAK_NETWORK.md             # 完整弱网、突发、黑洞、拥塞与 kcp-go/TCP 对照实测报告（中文）
+│   ├── WEAK_NETWORK_EN.md          # Full weak-network & congestion benchmark report (English)
+│   └── weaknet/                    # 一键复现脚本与 136 组原始 JSON 结果
 ├── tests/
 │   ├── kcp_unit_test.php           # Golden Vector + ARQ + FEC + 生命周期与护栏单测
 │   ├── kcp_interop_test.php        # 7 组 PHP <-> kcp-go 双向实网互通测试
@@ -300,7 +304,7 @@ docker logs -f workerman-kcp-event
 # 0. 安装依赖（首次克隆仓库后执行）
 composer install
 
-# 1. 单元测试与 kcp-go Golden Vector 校验（160 项断言）
+# 1. 单元测试与 kcp-go Golden Vector 校验（169 项断言）
 composer test
 
 # 2. PHP <-> kcp-go 双向实网互通测试（7 组全覆盖：AES-GCM/CFB/XOR + FEC + OOB + IPv4/IPv6）
@@ -318,6 +322,84 @@ cd ts-kcp-bench
 npm install
 npm run ui   # 打开 http://127.0.0.1:3000
 ```
+
+---
+
+## 开发建议
+
+在 `ext-event` 驱动下，`KcpWorker` 单进程内所有会话共享同一个事件循环，**`onMessage` 中切忌执行同步阻塞 I/O**（如同步 PDO、同步 `curl` / `phpredis`），否则会拖慢同 Worker 内所有连接的 KCP ACK 与重传调度。
+
+`KcpWorker` 与原生 Workerman 一样，会自动把持久连接注册到 `$worker->connections[$conn->id]`。但需注意：**`$conn->id` 仅在单个 Worker 进程内自增**，多进程（`count > 1` + `reusePort = true`）下连接对象归属于各自进程，跨进程回发需拼装全局 `client_id`（建议格式：`"{$nodeId}:{$worker->id}:{$pid}:{$conn->id}"`，附带 `$pid` 防止 Worker 重启后 `id` 归零造成旧回包串号）。
+
+### 1. 跨进程异步投递与 `client_id` 回发（类 GatewayWorker 模式，推荐）
+
+适合存在 MySQL 落库、第三方 HTTP、重 CPU 计算或跨节点推送的业务：`onMessage` 仅做解包与非阻塞投递，由独立业务 Worker 消费并按 `client_id` 推回所属 `KcpWorker`。
+
+```php
+<?php
+
+use Workerman\Kcp\KcpConnection;
+use Workerman\Kcp\KcpWorker;
+use Workerman\Redis\Client as AsyncRedis;
+
+$nodeId = 'kcp-1';
+
+$worker->onWorkerStart = static function (KcpWorker $w) use ($nodeId): void {
+    $pid = getmypid();
+    $channel = "kcp:push:{$nodeId}:{$w->id}";
+
+    // 1. 使用非阻塞异步客户端订阅本 Worker 专属回发通道（也可用 workerman/channel 或内部 AsyncTcpConnection）
+    $sub = new AsyncRedis('redis://127.0.0.1:6379');
+    $sub->subscribe([$channel], static function (string $ch, string $raw) use ($w, $pid): void {
+        [$targetPid, $connId, $payload] = json_decode($raw, true);
+        if ((int)$targetPid !== $pid) {
+            return; // 丢弃 Worker 重启前的过期任务，防止串号
+        }
+        $conn = $w->connections[(int)$connId] ?? null;
+        if ($conn instanceof KcpConnection && !$conn->isClosed()) {
+            $conn->send($payload); // 不可靠低延迟数据可用 $conn->sendOob($payload)
+        }
+    });
+
+    // 2. 复用的异步投递客户端（切勿在 onMessage 中使用同步 Redis/PDO）
+    $w->asyncPub = new AsyncRedis('redis://127.0.0.1:6379');
+};
+
+$worker->onMessage = static function (KcpConnection $conn, string $data) use ($nodeId): void {
+    /** @var KcpWorker $w */
+    $w = $conn->worker;
+    $clientId = "{$nodeId}:{$w->id}:" . getmypid() . ":{$conn->id}";
+
+    // 非阻塞投递给独立业务 Worker，立即返回，不阻塞事件循环
+    $w->asyncPub->lPush('biz:tasks', json_encode([
+        'client_id' => $clientId,
+        'payload'   => $data,
+    ], JSON_UNESCAPED_UNICODE));
+};
+```
+
+> 业务 Worker 消费 `biz:tasks` 完成慢查询/落库后，按 `explode(':', $clientId)` 拆出 `[$nodeId, $workerId, $pid, $connId]`，向 `kcp:push:{$nodeId}:{$workerId}` 执行 `PUBLISH` 即可安全回发。
+
+### 2. 同进程内直接使用 Workerman 异步 I/O 客户端（最轻量）
+
+对于简单的缓存查询、异步鉴权或内部微服务调用，可直接在 `onMessage` 中使用 `workerman/redis`、`workerman/http-client` 或 `AsyncTcpConnection`，在回调中闭包捕获 `$conn` 回发（发送前务必判 `!$conn->isClosed()`）：
+
+```php
+$worker->onMessage = static function (KcpConnection $conn, string $data) use ($asyncRedis): void {
+    $asyncRedis->get("token:{$data}", static function (?string $uid) use ($conn): void {
+        if (!$conn->isClosed()) {
+            $conn->send($uid !== null ? "ok:{$uid}" : 'unauthorized');
+        }
+    });
+};
+```
+
+### 3. 高频帧同步 / 房间服：纯内存热路径 + 异步结算落库
+
+- **登录/匹配走 HTTP**：认证、查库、发 Token 与分配目标 KCP 节点在常规 HTTP 接口完成，对局热路径不碰数据库。
+- **进程内内存广播**：在 `KcpWorker` 内维护 `$rooms[$roomId][$conn->id] = $conn`（`onClose` 时清理），`onMessage` 纯内存收帧，`Timer::repeat` 定时遍历房间内连接调用 `$c->send()` / `$c->sendOob()`。
+- **异步结算落库**：对局结束或关键事件再通过方式 1 异步扔进队列落库。
+- **遗留同步代码兼容**：若现有业务强依赖同步 PDO/ORM 难以改造，可将事件循环切换为 `Workerman\Events\Swow` 驱动，在协程中执行 I/O 以避免阻塞 KCP 定时调度；但超高频低延迟场景仍优先推荐 **`ext-event` + 异步解耦**。
 
 ---
 
