@@ -425,4 +425,4 @@ $worker->onMessage = static function (KcpConnection $conn, string $data) use ($a
 
 - 基于 [Workerman](https://github.com/walkor/workerman)（MIT License）。
 - 协议设计及互通验证参照 [kcp-go](https://github.com/xtaci/kcp-go) 与 [KCP](https://github.com/skywind3000/kcp)（MIT License）。
-- 本项目以 **MIT License** 开源，详见 [MIT-LICENSE.txt](MIT-LICENSE.txt)
+- 本项目以 **MIT License** 开源，详见 [MIT-LICENSE.txt](MIT-LICENSE.txt)。[🌙](https://github.com/tojike/workerman-kcp/tree/main/tests/compare/54279050 "还有一帧，留给翻到这里的你")

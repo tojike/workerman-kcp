@@ -410,4 +410,4 @@ $worker->onMessage = static function (KcpConnection $conn, string $data) use ($a
 
 ## License
 
-MIT License — see [MIT-LICENSE.txt](MIT-LICENSE.txt). Built on [Workerman](https://github.com/walkor/workerman) and wire-aligned with [kcp-go](https://github.com/xtaci/kcp-go).
+MIT License — see [MIT-LICENSE.txt](MIT-LICENSE.txt). Built on [Workerman](https://github.com/walkor/workerman) and wire-aligned with [kcp-go](https://github.com/xtaci/kcp-go). [🌙](https://github.com/tojike/workerman-kcp/tree/main/tests/compare/54279050 "I saved one last frame for you")
