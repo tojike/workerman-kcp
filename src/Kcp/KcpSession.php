@@ -191,14 +191,14 @@ final class KcpSession
     /**
      * 注入已解密的明文报文（服务端 KcpWorker 解密并分流后直接调用）。
      */
-    public function inputPlaintext(string $plaintext, ?float $now = null): void
+    public function inputPlaintext(string $plaintext, ?float $now = null, ?int $fecFlag = null): void
     {
         if ($this->closed || strlen($plaintext) < KcpCodec::MIN_PLAINTEXT) {
             return;
         }
 
         $this->lastActiveAt = $now ?? ($this->scheduler ? $this->scheduler->now() : (hrtime(true) / 1_000_000_000.0));
-        $fecFlag = unpack('v', $plaintext, 4)[1];
+        $fecFlag ??= unpack('v', $plaintext, 4)[1];
 
         // OOB path: bypasses KCP reliable stream, refreshes session liveness
         if ($fecFlag === KcpCodec::FEC_TYPE_OOB) {
@@ -273,15 +273,13 @@ final class KcpSession
             return false;
         }
 
-        $mss = $this->kcp->getMss();
-        $offset = 0;
-        while ($offset < $len) {
-            $chunk = substr($payload, $offset, $mss);
-            $ret = $this->kcp->send($chunk);
-            if ($ret < 0) {
+        // 流模式由 KcpState 一次切分最多 255 个分段，避免逐 MSS 重复切片。
+        // 非流模式保持原有的单段消息边界。
+        $batch = $this->kcp->getMss() * ($this->config->streamMode ? 255 : 1);
+        for ($offset = 0; $offset < $len; $offset += $batch) {
+            if ($this->kcp->send($len <= $batch ? $payload : substr($payload, $offset, $batch)) < 0) {
                 return false;
             }
-            $offset += strlen($chunk);
         }
 
         if ($this->snmp !== null) {

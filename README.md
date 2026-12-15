@@ -300,11 +300,15 @@ docker logs -f workerman-kcp-event
 
 ## 测试与压测
 
+本版复用无状态时钟，并由 KCP 状态机批量切分流模式数据。上表保留历史基准。Windows PHP 8.3.37 本机运行 `composer bench` 时，1,000 个 AES-GCM + FEC(4,2) 空闲会话的 PHP 堆增量从 4.06 MiB 降到 2.90 MiB。该值不含操作系统套接字缓冲区或在途数据。
+
+服务端不会因尾随 ACK 或单独的窗口控制包创建会话。已有会话的 conv 冲突时，仅允许以完整的 PUSH 首段（sn 为 0）发起替换。乱序到达的数据首包、ACK 与数据合包以及 OOB 首包仍可创建新会话。
+
 ```bash
 # 0. 安装依赖（首次克隆仓库后执行）
 composer install
 
-# 1. 单元测试与 kcp-go Golden Vector 校验（169 项断言）
+# 1. 单元测试与 kcp-go Golden Vector 校验（175 项断言）
 composer test
 
 # 2. PHP <-> kcp-go 双向实网互通测试（7 组全覆盖：AES-GCM/CFB/XOR + FEC + OOB + IPv4/IPv6）

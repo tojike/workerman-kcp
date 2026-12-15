@@ -112,7 +112,7 @@ final class KcpCodec
 
     /**
      * 检查已解密明文报文的类型（裸 KCP / FEC 数据 / FEC 校验 / OOB），
-     * 提取 conv、sn，并标记该包在 conv 冲突时是否允许重置已有会话（仅 KCP 首包 sn===0 允许，OOB 禁止重置）。
+     * 提取 conv、sn，并标记该包在 conv 冲突时是否允许重置已有会话（仅首个 PUSH 分段 sn===0 允许，OOB 禁止重置）。
      *
      * @return array{valid:bool, fecFlag:int, hasConv:bool, conv:int, sn:int, canReset:bool}
      */
@@ -129,9 +129,7 @@ final class KcpCodec
             if ($len < self::FEC_PACKET_HEADER_SIZE + self::OVERHEAD) {
                 return ['valid' => true, 'fecFlag' => $fecFlag, 'hasConv' => false, 'conv' => 0, 'sn' => 0, 'canReset' => false];
             }
-            $conv = unpack('V', $plaintext, self::FEC_PACKET_HEADER_SIZE)[1];
-            $sn = unpack('V', $plaintext, self::FEC_PACKET_HEADER_SIZE + self::SN_OFFSET)[1];
-            return ['valid' => true, 'fecFlag' => $fecFlag, 'hasConv' => true, 'conv' => $conv, 'sn' => $sn, 'canReset' => $sn === 0];
+            return self::inspectKcp($plaintext, self::FEC_PACKET_HEADER_SIZE, $fecFlag);
         }
 
         if ($fecFlag === self::FEC_TYPE_PARITY) {
@@ -148,8 +146,41 @@ final class KcpCodec
         if ($len < self::OVERHEAD) {
             return ['valid' => false, 'fecFlag' => $fecFlag, 'hasConv' => false, 'conv' => 0, 'sn' => 0, 'canReset' => false];
         }
-        $conv = unpack('V', $plaintext, 0)[1];
-        $sn = unpack('V', $plaintext, self::SN_OFFSET)[1];
-        return ['valid' => true, 'fecFlag' => $fecFlag, 'hasConv' => true, 'conv' => $conv, 'sn' => $sn, 'canReset' => $sn === 0];
+        return self::inspectKcp($plaintext, 0, $fecFlag);
+    }
+
+    private static function inspectKcp(string $plaintext, int $offset, int $fecFlag): array
+    {
+        $hdr = unpack('Vconv/Ccmd/x7/Vsn', $plaintext, $offset);
+        return [
+            'valid' => true, 'fecFlag' => $fecFlag, 'hasConv' => true,
+            'conv' => $hdr['conv'], 'sn' => $hdr['sn'],
+            'canReset' => $hdr['cmd'] === self::CMD_PUSH && $hdr['sn'] === 0
+                && unpack('V', $plaintext, $offset + 20)[1] <= strlen($plaintext) - $offset - self::OVERHEAD,
+        ];
+    }
+
+    /** 仅在会话不存在时检查。允许乱序首包和 ACK + PUSH 合包，避免尾随 ACK 重建会话。 */
+    public static function canOpenSession(string $plaintext, int $fecFlag, int $conv): bool
+    {
+        if ($fecFlag === self::FEC_TYPE_OOB) {
+            return true; // 保留 OOB 主动建立会话的行为
+        }
+        $offset = $fecFlag === self::FEC_TYPE_DATA ? self::FEC_PACKET_HEADER_SIZE : 0;
+        $len = strlen($plaintext);
+        while ($offset + self::OVERHEAD <= $len) {
+            $hdr = unpack('Vconv/Ccmd/x15/Vlen', $plaintext, $offset);
+            $offset += self::OVERHEAD + $hdr['len'];
+            if ($hdr['conv'] !== $conv || $offset > $len) {
+                return false;
+            }
+            if ($hdr['cmd'] === self::CMD_PUSH) {
+                return true;
+            }
+            if ($hdr['cmd'] < self::CMD_ACK || $hdr['cmd'] > self::CMD_WINS) {
+                return false;
+            }
+        }
+        return false;
     }
 }

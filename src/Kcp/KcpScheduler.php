@@ -262,6 +262,10 @@ final class KcpScheduler
             return;
         }
 
+        // 新任务晚于已设置的唤醒时间时，无需检查堆顶或重建定时器。
+        if ($hintTarget !== null && $this->flushTimerId !== null && $this->flushTimerTarget <= $hintTarget) {
+            return;
+        }
         $nextTarget = $this->peekNextValidDeadline();
         if ($nextTarget === null) {
             if ($this->flushTimerId !== null) {

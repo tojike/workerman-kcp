@@ -105,7 +105,9 @@ final class KcpFec
             throw new InvalidArgumentException("Invalid FEC shards: data={$dataShards}, parity={$parityShards}");
         }
         self::initGf();
-        $this->clock = $clock ?? static fn (): int => intdiv(hrtime(true), 1_000_000);
+        // 默认时钟不捕获会话状态，进程内复用。自定义时钟仍按实例保存。
+        static $defaultClock;
+        $this->clock = $clock ?? ($defaultClock ??= static fn (): int => intdiv(hrtime(true), 1_000_000));
         $this->configureCodec($dataShards, $parityShards);
     }
 

@@ -560,8 +560,16 @@ test('Workerman KcpWorker: conv mismatch reset rule (sn!=0 ignored, sn==0 replac
     $rawCli = stream_socket_client("udp://{$boundAddr}", $e1, $e2);
     stream_set_blocking($rawCli, false);
 
+    // A trailing ACK after close must not allocate a new session, including with FEC.
+    $ack = KcpCodec::encodeSegment(4444, KcpCodec::CMD_ACK, 0, 32, 1, 0, 0);
+    stream_socket_sendto($rawCli, $ack);
+    stream_socket_sendto($rawCli, (new KcpFec(4, 2))->encode($ack)['data']);
+
     // 1. Initial packet with conv=5555, sn=0
     stream_socket_sendto($rawCli, KcpCodec::encodeSegment(5555, KcpCodec::CMD_PUSH, 0, 32, 1, 0, 0, Frame::encode('hello-a')));
+    $loop->delay(0.025, static function () use ($rawCli, $ack): void {
+        stream_socket_sendto($rawCli, $ack);
+    });
     // 2. Different conv=6666 with sn=5 -> must be ignored
     $loop->delay(0.05, static function () use ($rawCli): void {
         stream_socket_sendto($rawCli, KcpCodec::encodeSegment(6666, KcpCodec::CMD_PUSH, 0, 32, 2, 5, 0, Frame::encode('ignored')));
@@ -584,6 +592,21 @@ test('Workerman KcpWorker: conv mismatch reset rule (sn!=0 ignored, sn==0 replac
     $worker->stop(true);
     check($closedConvs === [5555, 6666], 'Replaced session closed on worker stop');
     AsyncKcpConnection::resetSchedulers();
+});
+
+test('Control segments, aggregated datagrams and stream batching', function (): void {
+    $ack = KcpCodec::encodeSegment(42, KcpCodec::CMD_ACK, 0, 32, 1, 0, 0);
+    $push = KcpCodec::encodeSegment(42, KcpCodec::CMD_PUSH, 0, 32, 1, 1, 0, 'abc');
+    check(!KcpCodec::inspectPacket($ack)['canReset'], 'ACK sn=0 does not reset conv');
+    check(!KcpCodec::canOpenSession($ack, 0, 42), 'No session from ACK');
+    check(KcpCodec::canOpenSession($ack . $push, 0, 42), 'ACK + reordered PUSH accepted');
+    check(!KcpCodec::canOpenSession(substr($push, 0, -1), 0, 42), 'Truncated PUSH rejected');
+    $cfg = (new KcpConfig())->setMtu(128)->setWriteDelay(true);
+    $session = new KcpSession(42, $cfg, static function (): void {});
+    $payload = str_repeat('x', 40000);
+    check($session->send($payload, true) === true, 'Stream spans more than 255 segments');
+    check($session->getState()->getQueuedSendBytes() === strlen($payload), 'Single stream write queues every byte');
+    $session->close();
 });
 
 test('P0/P1 guards: maxSessions cap, FEC completed-group guard, KcpScheduler heap cleanup', function (): void {

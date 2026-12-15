@@ -94,16 +94,10 @@ function runGoClientToPhpServer(
         fail("{$name}: failed to spawn Go client");
     }
     fclose($pipes[0]);
-    stream_set_blocking($pipes[1], false);
-    stream_set_blocking($pipes[2], false);
-
-    $stdout = '';
-    $stderr = '';
+    // Windows 子进程管道不保证支持非阻塞读取。Go 客户端只输出一行结果，
+    // 先让事件循环继续处理 UDP，等子进程退出后再读取，避免卡住 ACK。
     $exitCode = null;
-
-    $pollId = $loop->repeat(0.02, static function () use ($proc, $pipes, &$stdout, &$stderr, &$exitCode, $loop): void {
-        $stdout .= (string)stream_get_contents($pipes[1]);
-        $stderr .= (string)stream_get_contents($pipes[2]);
+    $pollId = $loop->repeat(0.02, static function () use ($proc, &$exitCode, $loop): void {
         $status = proc_get_status($proc);
         if (!$status['running']) {
             $exitCode = $status['exitcode'];
@@ -116,8 +110,11 @@ function runGoClientToPhpServer(
 
     $loop->offRepeat($pollId);
     $loop->offDelay($timeoutId);
-    $stdout .= (string)stream_get_contents($pipes[1]);
-    $stderr .= (string)stream_get_contents($pipes[2]);
+    if ($exitCode === null) {
+        proc_terminate($proc);
+    }
+    $stdout = (string)stream_get_contents($pipes[1]);
+    $stderr = (string)stream_get_contents($pipes[2]);
     fclose($pipes[1]);
     fclose($pipes[2]);
     $rc = proc_close($proc);

@@ -214,7 +214,9 @@ class KcpWorker extends Worker
                 $pkt['control'],
                 $info['hasConv'],
                 $info['conv'],
-                $info['canReset']
+                $info['canReset'],
+                $plaintext,
+                $info['fecFlag']
             );
 
             if ($session === null) {
@@ -223,7 +225,7 @@ class KcpWorker extends Worker
             }
 
             ++ConnectionInterface::$statistics['total_request'];
-            $session->inputPlaintext($plaintext, $now);
+            $session->inputPlaintext($plaintext, $now, $info['fecFlag']);
         }
     }
 
@@ -272,8 +274,8 @@ class KcpWorker extends Worker
     /**
      * 按 kcp-go Listener::getConn 语义查找或新建 KcpSession：
      *   - 已有会话且 conv 一致（或无 conv 的 FEC 校验片）：直接复用；
-     *   - 已有会话且 conv 冲突：仅当首包 sn === 0 时关闭旧会话并重建（OOB 报文绝不重置）；
-     *   - 无会话且报文不含 conv，或已达 maxSessions 上限：直接丢弃。
+     *   - 已有会话且 conv 冲突：仅当 PUSH 首包 sn === 0 时关闭旧会话并重建（OOB 报文绝不重置）；
+     *   - 无会话且报文为纯控制包、不含 conv，或已达 maxSessions 上限：直接丢弃。
      *
      * @param ?array $remoteName
      * @param ?array $control
@@ -287,7 +289,9 @@ class KcpWorker extends Worker
         ?array $control,
         bool $hasConv,
         int $conv,
-        bool $canReset
+        bool $canReset,
+        string $plaintext,
+        int $fecFlag
     ): ?KcpSession {
         if (isset($this->sessions[$key])) {
             $existing = $this->sessions[$key];
@@ -310,6 +314,10 @@ class KcpWorker extends Worker
         }
 
         if ($this->kcp->maxSessions > 0 && count($this->sessions) >= $this->kcp->maxSessions) {
+            return null;
+        }
+
+        if (!KcpCodec::canOpenSession($plaintext, $fecFlag, $conv)) {
             return null;
         }
 

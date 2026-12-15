@@ -291,11 +291,15 @@ Fixed stack: **`AES-256-GCM + Frame + 4 Workers (ext-event) + 4MB UDP Buf`** (`t
 
 ## Testing & Load Generation
 
+This revision shares stateless clocks and batches stream segmentation. The table above retains historical results. In a local Windows PHP 8.3.37 run of `composer bench`, the incremental PHP heap for 1,000 idle AES-GCM + FEC(4,2) sessions fell from 4.06 MiB to 2.90 MiB. This excludes kernel socket buffers and in-flight data.
+
+Trailing ACKs and standalone window controls no longer open sessions. Replacing an existing conversation requires a complete initial PUSH segment with sequence number zero. Reordered data, combined ACK and data packets, and OOB can still initiate new sessions.
+
 ```bash
 # 0. Install dependencies (after cloning the repository)
 composer install
 
-# 1. Unit tests & kcp-go golden vectors (169 assertions)
+# 1. Unit tests & kcp-go golden vectors (175 assertions)
 composer test
 
 # 2. Live bidirectional PHP <-> kcp-go interop tests (7 scenarios)

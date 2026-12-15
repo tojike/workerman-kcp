@@ -131,7 +131,9 @@ final class KcpState
     {
         $this->conv = $conv & 0xFFFFFFFF;
         $this->output = $output;
-        $this->clock = $clock ?? static fn (): int => intdiv(hrtime(true), 1_000_000) & 0xFFFFFFFF;
+        // 默认时钟不捕获会话状态，进程内复用。自定义时钟仍按实例保存。
+        static $defaultClock;
+        $this->clock = $clock ?? ($defaultClock ??= static fn (): int => intdiv(hrtime(true), 1_000_000) & 0xFFFFFFFF);
     }
 
     /** 将整数截断为无符号 32 位值 */
